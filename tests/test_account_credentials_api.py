@@ -110,3 +110,34 @@ def test_get_credentials_returns_404_when_missing(client: TestClient) -> None:
 
     assert response.status_code == 404
     assert response.json()["detail"] == "credentials for account xhs-empty not found"
+
+
+@pytest.mark.parametrize(
+    ("payload", "secret"),
+    [
+        (
+            {
+                "login_identifier": "valid-login",
+                "password": ["malformed-password-secret"],
+            },
+            "malformed-password-secret",
+        ),
+        (
+            {
+                "login_identifier": ["malformed-login-secret"],
+                "password": None,
+            },
+            "malformed-login-secret",
+        ),
+    ],
+    ids=("malformed_password", "malformed_login_identifier"),
+)
+def test_credential_validation_errors_do_not_echo_input(
+    client: TestClient, payload: dict[str, object], secret: str
+) -> None:
+    """Pydantic validation details must not reflect invalid credential values."""
+    response = client.post("/accounts/xhs-facts/credentials", json=payload)
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "invalid credential request"}
+    assert secret not in response.text

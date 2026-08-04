@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+import json
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
 from apps.api.deps import get_accounts_config_path, get_credential_cipher, get_db
@@ -18,6 +20,16 @@ router = APIRouter(prefix="/accounts")
 class CredentialUpsertRequest(BaseModel):
     login_identifier: str
     password: str | None = None
+
+
+async def _parse_credential_request(request: Request) -> CredentialUpsertRequest:
+    """Validate credentials without reflecting invalid values in a 422 response."""
+    try:
+        return CredentialUpsertRequest.model_validate(await request.json())
+    except (json.JSONDecodeError, UnicodeDecodeError, ValidationError):
+        raise HTTPException(
+            status_code=422, detail="invalid credential request"
+        ) from None
 
 
 def _get_xhs_account(name: str) -> AccountConfig:
@@ -52,13 +64,14 @@ def get_credentials(
 
 
 @router.post("/{name}/credentials")
-def upsert_credentials(
+async def upsert_credentials(
     name: str,
-    payload: CredentialUpsertRequest,
+    request: Request,
     session: Session = Depends(get_db),
     cipher: CredentialCipher = Depends(get_credential_cipher),
 ) -> dict:
     account = _get_xhs_account(name)
+    payload = await _parse_credential_request(request)
     credential = CredentialRepository(session, cipher).upsert(
         account_name=account.name,
         platform=account.platform,
