@@ -73,6 +73,13 @@ class PlaywrightXhsLoginDriver:
         return any(
             cookie.get("name") in cls._AUTHENTICATED_SESSION_COOKIES
             and bool(cookie.get("value"))
-            and cookie.get("domain", "").lstrip(".").endswith("xiaohongshu.com")
+            and cls._is_xiaohongshu_cookie_domain(cookie.get("domain", ""))
             for cookie in cookies
+        )
+
+    @staticmethod
+    def _is_xiaohongshu_cookie_domain(domain: object) -> bool:
+        normalized = str(domain).lstrip(".").lower()
+        return normalized == "xiaohongshu.com" or normalized.endswith(
+            ".xiaohongshu.com"
         )

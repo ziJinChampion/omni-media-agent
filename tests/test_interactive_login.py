@@ -237,8 +237,24 @@ def test_initial_creator_url_cannot_complete_login(monkeypatch) -> None:
                 }
             ],
         ),
+        (
+            "https://creator.xiaohongshu.com/publish/publish",
+            True,
+            [
+                {
+                    "name": "web_session",
+                    "value": "attacker-token",
+                    "domain": ".evilxiaohongshu.com",
+                }
+            ],
+        ),
     ],
-    ids=("publish_link_without_cookie", "cookie_without_creator_ui", "signin_with_link_and_cookie"),
+    ids=(
+        "publish_link_without_cookie",
+        "cookie_without_creator_ui",
+        "signin_with_link_and_cookie",
+        "lookalike_cookie_domain",
+    ),
 )
 def test_incomplete_authentication_evidence_cannot_complete_login(
     monkeypatch, url, has_creator_marker, cookies
