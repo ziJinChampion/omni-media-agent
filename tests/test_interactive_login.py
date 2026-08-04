@@ -5,8 +5,10 @@ from __future__ import annotations
 import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import create_engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
+from core.accounts import xhs_login_page
 from core.accounts.credentials import CredentialRepository
 from core.accounts.login import (
     InteractiveLoginService,
@@ -46,6 +48,85 @@ class FailingLoginDriver:
         raise RuntimeError("cookie=secret-cookie https://creator.xiaohongshu.com/private")
 
 
+class FakeLoginPage:
+    def __init__(self, authenticated: bool) -> None:
+        self.authenticated = authenticated
+        self.url = "https://creator.xiaohongshu.com/"
+
+    def goto(self, url: str, wait_until: str) -> None:
+        assert url == "https://creator.xiaohongshu.com/"
+        assert wait_until == "domcontentloaded"
+        if self.authenticated:
+            self.url = "https://creator.xiaohongshu.com/publish/publish"
+
+    def wait_for_url(self, predicate, timeout: int) -> None:
+        assert timeout == 300_000
+        if not predicate(self.url):
+            raise xhs_login_page.PlaywrightTimeoutError("not authenticated")
+
+    def wait_for_selector(self, selector: str, *, state: str, timeout: int) -> None:
+        assert selector == 'a[href*="/publish/"]'
+        assert state == "visible"
+        assert timeout == 300_000
+        if not self.authenticated:
+            raise xhs_login_page.PlaywrightTimeoutError("not authenticated")
+
+
+class FakeLoginContext:
+    def __init__(self, authenticated: bool) -> None:
+        self.authenticated = authenticated
+        self.closed = False
+
+    def new_page(self) -> FakeLoginPage:
+        return FakeLoginPage(self.authenticated)
+
+    def cookies(self) -> list[dict[str, str]]:
+        return (
+            [{"name": "web_session", "domain": ".xiaohongshu.com"}]
+            if self.authenticated
+            else []
+        )
+
+    def storage_state(self) -> dict:
+        return {"cookies": [{"name": "web_session"}], "origins": []}
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class FakeLoginBrowser:
+    def __init__(self, authenticated: bool) -> None:
+        self.context = FakeLoginContext(authenticated)
+        self.closed = False
+
+    def new_context(self) -> FakeLoginContext:
+        return self.context
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class FakeLoginPlaywright:
+    def __init__(self, authenticated: bool) -> None:
+        self.browser = FakeLoginBrowser(authenticated)
+        self.chromium = self
+
+    def launch(self, *, headless: bool) -> FakeLoginBrowser:
+        assert headless is False
+        return self.browser
+
+
+class FakePlaywrightContextManager:
+    def __init__(self, authenticated: bool) -> None:
+        self.playwright = FakeLoginPlaywright(authenticated)
+
+    def __enter__(self) -> FakeLoginPlaywright:
+        return self.playwright
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        return None
+
+
 @pytest.fixture()
 def cipher() -> CredentialCipher:
     return CredentialCipher(Fernet.generate_key().decode())
@@ -73,6 +154,31 @@ def _get_secrets(session_factory, cipher: CredentialCipher):
         return CredentialRepository(session, cipher).get_secrets("xhs-facts")
     finally:
         session.close()
+
+
+def test_initial_creator_url_cannot_complete_login(monkeypatch) -> None:
+    """Saving storage from the initial URL would replace a valid session unauthenticated."""
+    monkeypatch.setattr(
+        xhs_login_page,
+        "sync_playwright",
+        lambda: FakePlaywrightContextManager(authenticated=False),
+    )
+
+    with pytest.raises(TimeoutError):
+        xhs_login_page.PlaywrightXhsLoginDriver().run(None, 300)
+
+
+def test_authenticated_creator_ui_and_session_can_complete_login(monkeypatch) -> None:
+    """Rejecting authenticated creator UI and session state would block human re-login."""
+    monkeypatch.setattr(
+        xhs_login_page,
+        "sync_playwright",
+        lambda: FakePlaywrightContextManager(authenticated=True),
+    )
+
+    state = xhs_login_page.PlaywrightXhsLoginDriver().run(None, 300)
+
+    assert state == {"cookies": [{"name": "web_session"}], "origins": []}
 
 
 def test_successful_login_encrypts_new_state(session_factory, cipher, credential_account):
@@ -121,6 +227,60 @@ def test_start_rejects_an_existing_active_login(
     session.close()
     service = InteractiveLoginService(
         session_factory, cipher, lambda: SuccessfulLoginDriver(), run_async=False
+    )
+
+    with pytest.raises(LoginAlreadyRunningError):
+        service.start("xhs-facts")
+
+
+def test_active_login_constraint_rejects_competing_sessions(session_factory) -> None:
+    """A second active row must fail even when it bypasses the service pre-check."""
+    first = session_factory()
+    first.add(
+        InteractiveLoginRow(account_name="xhs-facts", status=LoginStatus.PENDING.value)
+    )
+    first.commit()
+    first.close()
+
+    second = session_factory()
+    second.add(
+        InteractiveLoginRow(account_name="xhs-facts", status=LoginStatus.PENDING.value)
+    )
+    with pytest.raises(IntegrityError):
+        second.commit()
+    second.close()
+
+
+def test_start_maps_a_racing_active_insert_to_login_conflict(session_factory, cipher):
+    """An IntegrityError from a concurrent start must become the API's 409 domain error."""
+    base_session_factory = session_factory
+    injected = False
+
+    class RacingSession(base_session_factory.class_):
+        def scalar(self, statement, *args, **kwargs):
+            nonlocal injected
+            result = super().scalar(statement, *args, **kwargs)
+            if not injected:
+                injected = True
+                rival = base_session_factory()
+                try:
+                    rival.add(
+                        InteractiveLoginRow(
+                            account_name="xhs-facts", status=LoginStatus.PENDING.value
+                        )
+                    )
+                    rival.commit()
+                finally:
+                    rival.close()
+            return result
+
+    racing_factory = sessionmaker(
+        bind=base_session_factory.kw["bind"],
+        class_=RacingSession,
+        expire_on_commit=False,
+    )
+    service = InteractiveLoginService(
+        racing_factory, cipher, lambda: SuccessfulLoginDriver(), run_async=False
     )
 
     with pytest.raises(LoginAlreadyRunningError):

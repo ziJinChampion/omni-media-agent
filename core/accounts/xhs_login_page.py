@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Protocol
+from urllib.parse import urlparse
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
@@ -18,9 +19,11 @@ class PlaywrightXhsLoginDriver:
     """Open a real browser and let the operator complete every verification step."""
 
     _CREATOR_URL = "https://creator.xiaohongshu.com/"
+    _AUTHENTICATED_CREATOR_MARKER = 'a[href*="/publish/"]'
+    _AUTHENTICATED_SESSION_COOKIES = frozenset({"web_session"})
 
     def run(self, login_identifier: str | None, timeout_seconds: int) -> dict:
-        """Wait for a creator-area URL and return the resulting browser state.
+        """Wait for creator-only authentication evidence and return state.
 
         ``login_identifier`` is deliberately not submitted automatically. The
         operator controls QR, SMS, captcha, risk-control, and any other login
@@ -35,10 +38,16 @@ class PlaywrightXhsLoginDriver:
                 context = browser.new_context()
                 page = context.new_page()
                 page.goto(self._CREATOR_URL, wait_until="domcontentloaded")
-                page.wait_for_url(
-                    lambda url: url.startswith(self._CREATOR_URL),
+                page.wait_for_selector(
+                    self._AUTHENTICATED_CREATOR_MARKER,
+                    state="visible",
                     timeout=timeout_seconds * 1000,
                 )
+                if not (
+                    self._is_authenticated_creator_url(page.url)
+                    or self._has_authenticated_session_cookie(context.cookies())
+                ):
+                    raise TimeoutError("interactive login timed out")
                 return context.storage_state()
         except PlaywrightTimeoutError as exc:
             raise TimeoutError("interactive login timed out") from exc
@@ -49,3 +58,20 @@ class PlaywrightXhsLoginDriver:
             finally:
                 if browser is not None:
                     browser.close()
+
+    @classmethod
+    def _is_authenticated_creator_url(cls, url: str) -> bool:
+        parsed = urlparse(url)
+        return (
+            parsed.scheme == "https"
+            and parsed.netloc == "creator.xiaohongshu.com"
+            and parsed.path not in ("", "/", "/login", "/login/")
+        )
+
+    @classmethod
+    def _has_authenticated_session_cookie(cls, cookies: list[dict]) -> bool:
+        return any(
+            cookie.get("name") in cls._AUTHENTICATED_SESSION_COOKIES
+            and cookie.get("domain", "").lstrip(".").endswith("xiaohongshu.com")
+            for cookie in cookies
+        )

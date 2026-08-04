@@ -7,6 +7,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from core.accounts.credentials import CredentialRepository
@@ -63,6 +64,11 @@ class InteractiveLoginService:
             session.add(row)
             session.commit()
             login_id = row.id
+        except IntegrityError as exc:
+            session.rollback()
+            raise LoginAlreadyRunningError(
+                f"an interactive login is already running for {account_name}"
+            ) from exc
         finally:
             session.close()
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import ForeignKey, String, Text
+from sqlalchemy import ForeignKey, Index, String, Text, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -91,6 +91,15 @@ class InteractiveLoginRow(Base):
     """Progress record for one operator-assisted browser login."""
 
     __tablename__ = "interactive_logins"
+    __table_args__ = (
+        Index(
+            "uq_interactive_logins_active_account",
+            "account_name",
+            unique=True,
+            sqlite_where=text("status IN ('pending', 'waiting_for_user')"),
+            postgresql_where=text("status IN ('pending', 'waiting_for_user')"),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(
         String(36), primary_key=True, default=lambda: str(uuid.uuid4())
