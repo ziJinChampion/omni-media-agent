@@ -1,6 +1,6 @@
 # PostgreSQL Infrastructure and XHS Publisher MVP Design
 
-**Status:** Proposed — review the confirmation checklist before implementation  
+**Status:** Approved
 **Date:** 2026-08-04
 
 ## 1. Goal
@@ -110,16 +110,16 @@ Database encryption protects values at rest but does not protect a compromised a
 
 Approve or edit these choices before implementation:
 
-- [ ] PostgreSQL version is `16-alpine`, exposed on local port 5432 by default.
-- [ ] Alembic becomes the authoritative schema migration mechanism.
-- [ ] Fernet with one environment-provided `OMNI_CREDENTIAL_KEY` is acceptable for the MVP.
-- [ ] Account scheduling/content configuration stays in YAML; only credentials and sessions move to PostgreSQL.
-- [ ] Password is optional encrypted metadata; login remains human-assisted and never attempts captcha/risk-control bypass.
-- [ ] Headed re-login is supported only where the API process can open a local browser window.
-- [ ] Login timeout is five minutes and an unsuccessful login never overwrites the last valid session.
-- [ ] XHS MVP accepts 1–9 HTTPS JPEG/PNG/WebP images, with a 30-second request timeout, 20 MiB per-image limit, and 100 MiB total limit.
-- [ ] A post-submit unknown outcome must not be retried automatically.
-- [ ] Real XHS end-to-end validation is a manual test with a dedicated account; CI uses fakes only.
-- [ ] `fetch_metrics()`, video notes, remote browser service, automatic retry/backoff, and full account migration are deferred.
+- [x] PostgreSQL version is `16-alpine`, exposed on local port 5432 by default.
+- [x] Alembic becomes the authoritative schema migration mechanism.
+- [x] Fernet with one environment-provided `OMNI_CREDENTIAL_KEY` is acceptable for the MVP.
+- [x] Account scheduling/content configuration stays in YAML; only credentials and sessions move to PostgreSQL.
+- [x] Password is optional encrypted metadata; login remains human-assisted and never attempts captcha/risk-control bypass.
+- [x] Headed re-login is supported only where the API process can open a local browser window.
+- [x] Login timeout is five minutes and an unsuccessful login never overwrites the last valid session.
+- [x] XHS MVP accepts 1–9 HTTPS JPEG/PNG/WebP images, with a 30-second request timeout, 20 MiB per-image limit, and 100 MiB total limit.
+- [x] A post-submit unknown outcome must not be retried automatically.
+- [x] Real XHS end-to-end validation is a manual test with a dedicated account; CI uses fakes only.
+- [x] `fetch_metrics()`, video notes, remote browser service, automatic retry/backoff, and full account migration are deferred.
 
 Implementation starts only after this checklist is approved or amended.
