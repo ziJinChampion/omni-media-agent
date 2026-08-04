@@ -21,6 +21,7 @@ class PlaywrightXhsLoginDriver:
     _CREATOR_URL = "https://creator.xiaohongshu.com/"
     _AUTHENTICATED_CREATOR_MARKER = 'a[href*="/publish/"]'
     _AUTHENTICATED_SESSION_COOKIES = frozenset({"web_session"})
+    _AUTHENTICATED_CREATOR_PATHS = frozenset({"/publish/publish"})
 
     def run(self, login_identifier: str | None, timeout_seconds: int) -> dict:
         """Wait for creator-only authentication evidence and return state.
@@ -43,10 +44,9 @@ class PlaywrightXhsLoginDriver:
                     state="visible",
                     timeout=timeout_seconds * 1000,
                 )
-                if not (
-                    self._is_authenticated_creator_url(page.url)
-                    or self._has_authenticated_session_cookie(context.cookies())
-                ):
+                if not self._is_authenticated_creator_url(
+                    page.url
+                ) or not self._has_authenticated_session_cookie(context.cookies()):
                     raise TimeoutError("interactive login timed out")
                 return context.storage_state()
         except PlaywrightTimeoutError as exc:
@@ -65,13 +65,14 @@ class PlaywrightXhsLoginDriver:
         return (
             parsed.scheme == "https"
             and parsed.netloc == "creator.xiaohongshu.com"
-            and parsed.path not in ("", "/", "/login", "/login/")
+            and parsed.path in cls._AUTHENTICATED_CREATOR_PATHS
         )
 
     @classmethod
     def _has_authenticated_session_cookie(cls, cookies: list[dict]) -> bool:
         return any(
             cookie.get("name") in cls._AUTHENTICATED_SESSION_COOKIES
+            and bool(cookie.get("value"))
             and cookie.get("domain", "").lstrip(".").endswith("xiaohongshu.com")
             for cookie in cookies
         )

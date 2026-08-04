@@ -49,15 +49,15 @@ class FailingLoginDriver:
 
 
 class FakeLoginPage:
-    def __init__(self, authenticated: bool) -> None:
-        self.authenticated = authenticated
+    def __init__(self, url_after_navigation: str, has_creator_marker: bool) -> None:
+        self._url_after_navigation = url_after_navigation
+        self._has_creator_marker = has_creator_marker
         self.url = "https://creator.xiaohongshu.com/"
 
     def goto(self, url: str, wait_until: str) -> None:
         assert url == "https://creator.xiaohongshu.com/"
         assert wait_until == "domcontentloaded"
-        if self.authenticated:
-            self.url = "https://creator.xiaohongshu.com/publish/publish"
+        self.url = self._url_after_navigation
 
     def wait_for_url(self, predicate, timeout: int) -> None:
         assert timeout == 300_000
@@ -68,24 +68,27 @@ class FakeLoginPage:
         assert selector == 'a[href*="/publish/"]'
         assert state == "visible"
         assert timeout == 300_000
-        if not self.authenticated:
+        if not self._has_creator_marker:
             raise xhs_login_page.PlaywrightTimeoutError("not authenticated")
 
 
 class FakeLoginContext:
-    def __init__(self, authenticated: bool) -> None:
-        self.authenticated = authenticated
+    def __init__(
+        self,
+        url_after_navigation: str,
+        has_creator_marker: bool,
+        cookies: list[dict[str, str]],
+    ) -> None:
+        self._url_after_navigation = url_after_navigation
+        self._has_creator_marker = has_creator_marker
+        self._cookies = cookies
         self.closed = False
 
     def new_page(self) -> FakeLoginPage:
-        return FakeLoginPage(self.authenticated)
+        return FakeLoginPage(self._url_after_navigation, self._has_creator_marker)
 
     def cookies(self) -> list[dict[str, str]]:
-        return (
-            [{"name": "web_session", "domain": ".xiaohongshu.com"}]
-            if self.authenticated
-            else []
-        )
+        return self._cookies
 
     def storage_state(self) -> dict:
         return {"cookies": [{"name": "web_session"}], "origins": []}
@@ -95,8 +98,15 @@ class FakeLoginContext:
 
 
 class FakeLoginBrowser:
-    def __init__(self, authenticated: bool) -> None:
-        self.context = FakeLoginContext(authenticated)
+    def __init__(
+        self,
+        url_after_navigation: str,
+        has_creator_marker: bool,
+        cookies: list[dict[str, str]],
+    ) -> None:
+        self.context = FakeLoginContext(
+            url_after_navigation, has_creator_marker, cookies
+        )
         self.closed = False
 
     def new_context(self) -> FakeLoginContext:
@@ -107,8 +117,15 @@ class FakeLoginBrowser:
 
 
 class FakeLoginPlaywright:
-    def __init__(self, authenticated: bool) -> None:
-        self.browser = FakeLoginBrowser(authenticated)
+    def __init__(
+        self,
+        url_after_navigation: str,
+        has_creator_marker: bool,
+        cookies: list[dict[str, str]],
+    ) -> None:
+        self.browser = FakeLoginBrowser(
+            url_after_navigation, has_creator_marker, cookies
+        )
         self.chromium = self
 
     def launch(self, *, headless: bool) -> FakeLoginBrowser:
@@ -117,8 +134,15 @@ class FakeLoginPlaywright:
 
 
 class FakePlaywrightContextManager:
-    def __init__(self, authenticated: bool) -> None:
-        self.playwright = FakeLoginPlaywright(authenticated)
+    def __init__(
+        self,
+        url_after_navigation: str,
+        has_creator_marker: bool,
+        cookies: list[dict[str, str]],
+    ) -> None:
+        self.playwright = FakeLoginPlaywright(
+            url_after_navigation, has_creator_marker, cookies
+        )
 
     def __enter__(self) -> FakeLoginPlaywright:
         return self.playwright
@@ -156,24 +180,94 @@ def _get_secrets(session_factory, cipher: CredentialCipher):
         session.close()
 
 
-def test_initial_creator_url_cannot_complete_login(monkeypatch) -> None:
-    """Saving storage from the initial URL would replace a valid session unauthenticated."""
+def _install_fake_playwright(
+    monkeypatch,
+    *,
+    url: str,
+    has_creator_marker: bool,
+    cookies: list[dict[str, str]],
+) -> None:
     monkeypatch.setattr(
         xhs_login_page,
         "sync_playwright",
-        lambda: FakePlaywrightContextManager(authenticated=False),
+        lambda: FakePlaywrightContextManager(url, has_creator_marker, cookies),
+    )
+
+
+def test_initial_creator_url_cannot_complete_login(monkeypatch) -> None:
+    """Saving storage from the initial URL would replace a valid session unauthenticated."""
+    _install_fake_playwright(
+        monkeypatch,
+        url="https://creator.xiaohongshu.com/",
+        has_creator_marker=False,
+        cookies=[],
     )
 
     with pytest.raises(TimeoutError):
         xhs_login_page.PlaywrightXhsLoginDriver().run(None, 300)
 
 
-def test_authenticated_creator_ui_and_session_can_complete_login(monkeypatch) -> None:
-    """Rejecting authenticated creator UI and session state would block human re-login."""
-    monkeypatch.setattr(
-        xhs_login_page,
-        "sync_playwright",
-        lambda: FakePlaywrightContextManager(authenticated=True),
+@pytest.mark.parametrize(
+    ("url", "has_creator_marker", "cookies"),
+    [
+        (
+            "https://creator.xiaohongshu.com/home",
+            True,
+            [],
+        ),
+        (
+            "https://creator.xiaohongshu.com/publish/publish",
+            False,
+            [
+                {
+                    "name": "web_session",
+                    "value": "stale-token",
+                    "domain": ".xiaohongshu.com",
+                }
+            ],
+        ),
+        (
+            "https://creator.xiaohongshu.com/signin",
+            True,
+            [
+                {
+                    "name": "web_session",
+                    "value": "bogus-token",
+                    "domain": ".xiaohongshu.com",
+                }
+            ],
+        ),
+    ],
+    ids=("publish_link_without_cookie", "cookie_without_creator_ui", "signin_with_link_and_cookie"),
+)
+def test_incomplete_authentication_evidence_cannot_complete_login(
+    monkeypatch, url, has_creator_marker, cookies
+) -> None:
+    """Any missing authentication signal must preserve the existing session."""
+    _install_fake_playwright(
+        monkeypatch,
+        url=url,
+        has_creator_marker=has_creator_marker,
+        cookies=cookies,
+    )
+
+    with pytest.raises(TimeoutError):
+        xhs_login_page.PlaywrightXhsLoginDriver().run(None, 300)
+
+
+def test_all_authentication_signals_can_complete_login(monkeypatch) -> None:
+    """A complete authenticated creator state must remain usable after re-login."""
+    _install_fake_playwright(
+        monkeypatch,
+        url="https://creator.xiaohongshu.com/publish/publish",
+        has_creator_marker=True,
+        cookies=[
+            {
+                "name": "web_session",
+                "value": "authenticated-token",
+                "domain": ".xiaohongshu.com",
+            }
+        ],
     )
 
     state = xhs_login_page.PlaywrightXhsLoginDriver().run(None, 300)
