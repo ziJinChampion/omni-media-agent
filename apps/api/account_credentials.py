@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-import json
-
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ValidationError
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from apps.api.deps import get_accounts_config_path, get_credential_cipher, get_db
@@ -14,22 +15,30 @@ from core.models.schemas import AccountConfig, Platform
 from core.scheduler.scheduler import load_account_configs
 from core.security.credentials import CredentialCipher
 
-router = APIRouter(prefix="/accounts")
+class CredentialValidationRoute(APIRoute):
+    """Keep credential validation errors from reflecting request values."""
+
+    def get_route_handler(self):
+        original_route_handler = super().get_route_handler()
+
+        async def redacted_route_handler(request: Request):
+            try:
+                return await original_route_handler(request)
+            except RequestValidationError:
+                return JSONResponse(
+                    status_code=422,
+                    content={"detail": "invalid credential request"},
+                )
+
+        return redacted_route_handler
+
+
+router = APIRouter(prefix="/accounts", route_class=CredentialValidationRoute)
 
 
 class CredentialUpsertRequest(BaseModel):
     login_identifier: str
     password: str | None = None
-
-
-async def _parse_credential_request(request: Request) -> CredentialUpsertRequest:
-    """Validate credentials without reflecting invalid values in a 422 response."""
-    try:
-        return CredentialUpsertRequest.model_validate(await request.json())
-    except (json.JSONDecodeError, UnicodeDecodeError, ValidationError):
-        raise HTTPException(
-            status_code=422, detail="invalid credential request"
-        ) from None
 
 
 def _get_xhs_account(name: str) -> AccountConfig:
@@ -64,14 +73,13 @@ def get_credentials(
 
 
 @router.post("/{name}/credentials")
-async def upsert_credentials(
+def upsert_credentials(
     name: str,
-    request: Request,
+    payload: CredentialUpsertRequest,
     session: Session = Depends(get_db),
     cipher: CredentialCipher = Depends(get_credential_cipher),
 ) -> dict:
     account = _get_xhs_account(name)
-    payload = await _parse_credential_request(request)
     credential = CredentialRepository(session, cipher).upsert(
         account_name=account.name,
         platform=account.platform,

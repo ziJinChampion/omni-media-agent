@@ -141,3 +141,22 @@ def test_credential_validation_errors_do_not_echo_input(
     assert response.status_code == 422
     assert response.json() == {"detail": "invalid credential request"}
     assert secret not in response.text
+
+
+def test_credential_post_openapi_declares_request_body(client: TestClient) -> None:
+    """Clients need the typed credential payload schema to call the endpoint."""
+    response = client.get("/openapi.json")
+
+    assert response.status_code == 200
+    schema = response.json()
+    request_body = schema["paths"]["/accounts/{name}/credentials"]["post"][
+        "requestBody"
+    ]
+    assert request_body == {
+        "required": True,
+        "content": {
+            "application/json": {
+                "schema": {"$ref": "#/components/schemas/CredentialUpsertRequest"}
+            }
+        },
+    }
