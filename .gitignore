@@ -22,6 +22,9 @@ dist/
 .idea/
 .vscode/
 
+# Isolated feature worktrees
+.worktrees/
+
 # Data
 *.sqlite3
 data/
