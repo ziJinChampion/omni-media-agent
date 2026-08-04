@@ -29,6 +29,7 @@ from core.models.schemas import (
 )
 from core.scheduler.scheduler import load_account_configs
 
+from apps.api import account_credentials
 from apps.api.deps import get_accounts_config_path, get_db
 
 logger = logging.getLogger(__name__)
@@ -41,6 +42,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="omni-media-agent", lifespan=lifespan)
+app.include_router(account_credentials.router)
 
 
 # ---------------------------------------------------------------------------

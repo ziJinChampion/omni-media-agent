@@ -7,7 +7,9 @@ from collections.abc import Generator
 
 from sqlalchemy.orm import Session
 
+from core.config import get_settings
 from core.models.db import get_session
+from core.security.credentials import CredentialCipher
 
 # Default path of the accounts YAML config; can be overridden via env so
 # tests and deployments can point elsewhere without touching the CWD.
@@ -18,6 +20,11 @@ DEFAULT_ACCOUNTS_CONFIG_PATH = "configs/accounts.yaml"
 def get_accounts_config_path() -> str:
     """Path of the accounts YAML config (env-overridable)."""
     return os.environ.get(ACCOUNTS_CONFIG_ENV, DEFAULT_ACCOUNTS_CONFIG_PATH)
+
+
+def get_credential_cipher() -> CredentialCipher:
+    """Build the credential cipher from application settings."""
+    return CredentialCipher(get_settings().credential_key)
 
 
 def get_db() -> Generator[Session, None, None]:
