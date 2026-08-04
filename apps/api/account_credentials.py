@@ -2,15 +2,25 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from apps.api.deps import get_accounts_config_path, get_credential_cipher, get_db
+from apps.api.deps import (
+    get_accounts_config_path,
+    get_credential_cipher,
+    get_db,
+    get_interactive_login_service,
+)
 from core.accounts.credentials import CredentialRepository
+from core.accounts.login import (
+    InteractiveLoginService,
+    LoginAlreadyRunningError,
+    LoginNotFoundError,
+)
 from core.models.schemas import AccountConfig, Platform
 from core.scheduler.scheduler import load_account_configs
 from core.security.credentials import CredentialCipher
@@ -88,3 +98,30 @@ def upsert_credentials(
     )
     session.commit()
     return credential.model_dump(mode="json")
+
+
+@router.post("/{name}/xhs/login", status_code=status.HTTP_202_ACCEPTED)
+def start_xhs_login(
+    name: str,
+    service: InteractiveLoginService = Depends(get_interactive_login_service),
+) -> dict[str, str]:
+    """Launch a headed, human-operated login and return its polling identifier."""
+    _get_xhs_account(name)
+    try:
+        return {"login_id": service.start(name)}
+    except LoginAlreadyRunningError as exc:
+        raise HTTPException(status_code=409, detail="interactive login already running") from exc
+
+
+@router.get("/{name}/xhs/login/{login_id}")
+def get_xhs_login(
+    name: str,
+    login_id: str,
+    service: InteractiveLoginService = Depends(get_interactive_login_service),
+) -> dict:
+    """Poll a human-assisted login without exposing browser or credential data."""
+    _get_xhs_account(name)
+    try:
+        return service.get(name, login_id).model_dump(mode="json")
+    except LoginNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="interactive login not found") from exc

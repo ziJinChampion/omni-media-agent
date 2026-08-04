@@ -41,6 +41,14 @@ class SessionStatus(str, Enum):
     ERROR = "error"
 
 
+class LoginStatus(str, Enum):
+    PENDING = "pending"
+    WAITING_FOR_USER = "waiting_for_user"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    TIMED_OUT = "timed_out"
+
+
 class MaterialKind(str, Enum):
     TEXT = "text"
     IMAGE = "image"
@@ -99,6 +107,18 @@ class CredentialSecrets(BaseModel):
     login_identifier: str
     password: str | None = None
     storage_state: dict | None = None
+
+
+class InteractiveLoginPublic(BaseModel):
+    """Operator-safe progress for a human-assisted interactive login."""
+
+    login_id: str
+    account_name: str
+    status: LoginStatus
+    error: str | None = None
+    created_at: datetime
+    updated_at: datetime
+    finished_at: datetime | None = None
 
 
 class PublishResult(BaseModel):

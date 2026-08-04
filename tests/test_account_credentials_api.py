@@ -5,9 +5,13 @@ from __future__ import annotations
 import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
+from sqlalchemy import delete
 
 from apps.api import deps
 from apps.api.main import app
+from core.accounts.login import InteractiveLoginService
+from core.models.db import get_session
+from core.models.entities import AccountCredentialRow, InteractiveLoginRow
 from core.security.credentials import CredentialCipher
 
 
@@ -51,6 +55,10 @@ def client(accounts_config, credential_key: str):
             credential_key
         )
     with TestClient(app) as test_client:
+        with get_session() as session:
+            session.execute(delete(InteractiveLoginRow))
+            session.execute(delete(AccountCredentialRow))
+            session.commit()
         yield test_client
     app.dependency_overrides.clear()
 
@@ -159,4 +167,55 @@ def test_credential_post_openapi_declares_request_body(client: TestClient) -> No
                 "schema": {"$ref": "#/components/schemas/CredentialUpsertRequest"}
             }
         },
+    }
+
+
+class SuccessfulLoginDriver:
+    def run(self, login_identifier: str | None, timeout_seconds: int) -> dict:
+        assert timeout_seconds == 300
+        return {
+            "cookies": [
+                {
+                    "name": "session",
+                    "value": "browser-only",
+                    "domain": ".xiaohongshu.com",
+                    "path": "/",
+                }
+            ],
+            "origins": [],
+        }
+
+
+def test_login_post_returns_pollable_terminal_status(
+    client: TestClient, credential_key: str
+) -> None:
+    """A login launch response without a usable polling resource strands the operator."""
+    from apps.api.deps import get_interactive_login_service
+    from core.models.db import get_session
+
+    client.post(
+        "/accounts/xhs-facts/credentials", json={"login_identifier": "13800138000"}
+    )
+    login_service = InteractiveLoginService(
+        get_session,
+        CredentialCipher(credential_key),
+        lambda: SuccessfulLoginDriver(),
+        run_async=False,
+    )
+    app.dependency_overrides[get_interactive_login_service] = lambda: login_service
+
+    response = client.post("/accounts/xhs-facts/xhs/login")
+
+    assert response.status_code == 202
+    login_id = response.json()["login_id"]
+    status = client.get(f"/accounts/xhs-facts/xhs/login/{login_id}")
+    assert status.status_code == 200
+    assert status.json() == {
+        "login_id": login_id,
+        "account_name": "xhs-facts",
+        "status": "succeeded",
+        "error": None,
+        "created_at": status.json()["created_at"],
+        "updated_at": status.json()["updated_at"],
+        "finished_at": status.json()["finished_at"],
     }

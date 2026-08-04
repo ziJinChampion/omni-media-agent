@@ -85,3 +85,21 @@ class AccountCredentialRow(Base):
     updated_at: Mapped[datetime] = mapped_column(
         nullable=False, default=_utcnow, onupdate=_utcnow
     )
+
+
+class InteractiveLoginRow(Base):
+    """Progress record for one operator-assisted browser login."""
+
+    __tablename__ = "interactive_logins"
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
+    )
+    account_name: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(nullable=False, default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(nullable=True)
