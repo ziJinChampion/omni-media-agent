@@ -27,6 +27,9 @@ class Settings:
             "DATABASE_URL", "sqlite:///data/omni.db"
         )
     )
+    credential_key: str = field(
+        default_factory=lambda: os.environ.get("OMNI_CREDENTIAL_KEY", "")
+    )
     llm_api_key: str = field(
         default_factory=lambda: os.environ.get("OMNI_LLM_API_KEY", "")
     )
