@@ -64,3 +64,24 @@ class PublishRecordRow(Base):
     platform_post_id: Mapped[str] = mapped_column(String(128), nullable=False)
     published_at: Mapped[datetime] = mapped_column(nullable=False, default=_utcnow)
     metrics_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")  # Metrics JSON
+
+
+class AccountCredentialRow(Base):
+    """Encrypted account login data and browser session state."""
+
+    __tablename__ = "account_credentials"
+
+    account_name: Mapped[str] = mapped_column(String(128), primary_key=True)
+    platform: Mapped[str] = mapped_column(String(32), nullable=False)
+    login_identifier_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    password_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    storage_state_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    session_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="missing"
+    )
+    session_updated_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    last_login_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(nullable=False, default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        nullable=False, default=_utcnow, onupdate=_utcnow
+    )

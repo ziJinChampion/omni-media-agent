@@ -33,6 +33,14 @@ class JobStatus(str, Enum):
     ALERT = "alert"
 
 
+class SessionStatus(str, Enum):
+    MISSING = "missing"
+    VALID = "valid"
+    EXPIRED = "expired"
+    LOGIN_IN_PROGRESS = "login_in_progress"
+    ERROR = "error"
+
+
 class MaterialKind(str, Enum):
     TEXT = "text"
     IMAGE = "image"
@@ -70,6 +78,27 @@ class AccountConfig(BaseModel):
     style_prompt: str = ""
     human_review: bool = False
     max_posts_per_day: int = 1
+
+
+class CredentialPublic(BaseModel):
+    """Credential metadata that is safe to expose outside the security layer."""
+
+    account_name: str
+    platform: Platform
+    login_identifier_masked: str
+    session_status: SessionStatus
+    session_updated_at: datetime | None = None
+    last_login_error: str | None = None
+
+
+class CredentialSecrets(BaseModel):
+    """Decrypted credentials for internal services only; never serialize in an API."""
+
+    account_name: str
+    platform: Platform
+    login_identifier: str
+    password: str | None = None
+    storage_state: dict | None = None
 
 
 class PublishResult(BaseModel):
