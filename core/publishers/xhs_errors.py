@@ -8,8 +8,9 @@ class XhsPublishError(RuntimeError):
 
     default_safe_message = "XHS publishing failed"
 
-    def __init__(self, safe_message: str | None = None) -> None:
-        self.safe_message = safe_message or self.default_safe_message
+    def __init__(self, *_internal_details: object) -> None:
+        """Keep caller-supplied diagnostics out of the operator-safe message."""
+        self.safe_message = self.default_safe_message
         super().__init__(self.safe_message)
 
 
@@ -22,7 +23,7 @@ class XhsSessionExpiredError(XhsPublishError):
 class XhsDraftValidationError(XhsPublishError):
     """The draft cannot be submitted under XHS publishing constraints."""
 
-    default_safe_message = "XHS draft validation failed"
+    default_safe_message = "XHS draft validation failed: 1–9 HTTPS images required"
 
 
 class XhsAssetDownloadError(XhsPublishError):

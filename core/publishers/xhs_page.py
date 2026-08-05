@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -51,10 +52,10 @@ class PlaywrightXhsPageDriver:
     def publish(
         self, storage_state: dict, draft: DraftContent, image_paths: list[Path]
     ) -> str:
-        browser = None
-        context = None
-        try:
-            with sync_playwright() as playwright:
+        with sync_playwright() as playwright:
+            browser = None
+            context = None
+            try:
                 browser = playwright.chromium.launch(headless=True)
                 context = browser.new_context(storage_state=storage_state)
                 page = context.new_page()
@@ -87,13 +88,9 @@ class PlaywrightXhsPageDriver:
                 if not self._is_published_note_url(page.url):
                     raise XhsPublishUnknownError()
                 return self._canonical_note_url(page.url)
-        finally:
-            try:
-                if context is not None:
-                    context.close()
             finally:
-                if browser is not None:
-                    browser.close()
+                self._close_quietly(context)
+                self._close_quietly(browser)
 
     @classmethod
     def _is_creator_publish_url(cls, url: str) -> bool:
@@ -107,12 +104,11 @@ class PlaywrightXhsPageDriver:
     @staticmethod
     def _is_published_note_url(url: str) -> bool:
         parsed = urlparse(url)
-        hostname = (parsed.hostname or "").lower()
+        note_id = parsed.path.removeprefix("/explore/")
         return (
             parsed.scheme == "https"
-            and (hostname == "xiaohongshu.com" or hostname.endswith(".xiaohongshu.com"))
-            and parsed.path.startswith("/explore/")
-            and len(parsed.path) > len("/explore/")
+            and parsed.hostname == "www.xiaohongshu.com"
+            and re.fullmatch(r"[A-Za-z0-9_-]+", note_id) is not None
         )
 
     def _has_failure_banner(self, page: object) -> bool:
@@ -134,3 +130,12 @@ class PlaywrightXhsPageDriver:
     def _canonical_note_url(url: str) -> str:
         parsed = urlparse(url)
         return urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
+
+    @staticmethod
+    def _close_quietly(resource: object | None) -> None:
+        if resource is None:
+            return
+        try:
+            resource.close()
+        except Exception:
+            pass

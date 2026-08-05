@@ -25,10 +25,15 @@ class FakeResponse:
         content_type: str = "image/jpeg",
         chunks: list[bytes] | None = None,
         error: Exception | None = None,
+        status_code: int = 200,
+        location: str | None = None,
     ) -> None:
         self.headers = {"content-type": content_type}
+        if location is not None:
+            self.headers["location"] = location
         self._chunks = chunks or [JPEG]
         self._error = error
+        self.status_code = status_code
 
     def raise_for_status(self) -> None:
         if self._error is not None:
@@ -52,10 +57,15 @@ class FakeStream:
 class FakeClient:
     def __init__(self, responses: list[FakeResponse]) -> None:
         self._responses = iter(responses)
+        self.urls: list[str] = []
+        self.follow_redirects: list[bool] = []
 
-    def stream(self, method: str, url: str) -> FakeStream:
+    def stream(
+        self, method: str, url: str, *, follow_redirects: bool = True
+    ) -> FakeStream:
         assert method == "GET"
-        assert url.startswith("https://") or url.startswith("http://127.0.0.1")
+        self.urls.append(url)
+        self.follow_redirects.append(follow_redirects)
         return FakeStream(next(self._responses))
 
 
@@ -71,10 +81,21 @@ def test_download_images_rejects_non_https_remote_url(tmp_path) -> None:
         download_images(["http://example.com/a.jpg"], tmp_path)
 
 
-def test_download_images_accepts_loopback_jpeg(tmp_path) -> None:
-    """Loopback HTTP remains usable for tests and local development fixtures."""
+def test_download_images_rejects_loopback_http_without_explicit_opt_in(tmp_path) -> None:
+    """Local HTTP is disabled in production calls as well as remote HTTP."""
+    with pytest.raises(XhsDraftValidationError):
+        download_images(
+            ["http://127.0.0.1:8080/a.jpg"], tmp_path, FakeClient([FakeResponse()])
+        )
+
+
+def test_download_images_accepts_opted_in_loopback_jpeg(tmp_path) -> None:
+    """Tests can explicitly opt into loopback HTTP without weakening production."""
     paths = download_images(
-        ["http://127.0.0.1:8080/a.jpg"], tmp_path, FakeClient([FakeResponse()])
+        ["http://127.0.0.1:8080/a.jpg"],
+        tmp_path,
+        FakeClient([FakeResponse()]),
+        allow_http_loopback=True,
     )
 
     assert len(paths) == 1
@@ -84,7 +105,7 @@ def test_download_images_accepts_loopback_jpeg(tmp_path) -> None:
 
 def test_download_images_rejects_unsupported_mime_type(tmp_path) -> None:
     """An image-looking URL cannot bypass the supported format boundary."""
-    with pytest.raises(XhsAssetDownloadError, match="unsupported image format"):
+    with pytest.raises(XhsAssetDownloadError):
         download_images(
             ["https://images.example/a.gif"],
             tmp_path,
@@ -96,7 +117,7 @@ def test_download_images_rejects_a_file_over_twenty_mebibytes(tmp_path) -> None:
     """A single oversize response is stopped before it becomes a publish asset."""
     too_large = JPEG + b"x" * (MAX_IMAGE_BYTES - len(JPEG) + 1)
 
-    with pytest.raises(XhsAssetDownloadError, match="20 MiB"):
+    with pytest.raises(XhsAssetDownloadError):
         download_images(
             ["https://images.example/a.jpg"],
             tmp_path,
@@ -111,7 +132,7 @@ def test_download_images_rejects_total_over_one_hundred_mebibytes(tmp_path) -> N
     one_image = JPEG + b"x" * (MAX_IMAGE_BYTES - len(JPEG) - 1)
     urls = [f"https://images.example/{index}.jpg" for index in range(6)]
 
-    with pytest.raises(XhsAssetDownloadError, match="100 MiB"):
+    with pytest.raises(XhsAssetDownloadError):
         download_images(
             urls,
             tmp_path,
@@ -125,7 +146,7 @@ def test_download_images_rejects_total_over_one_hundred_mebibytes(tmp_path) -> N
 def test_download_images_configures_owned_client_with_thirty_second_timeout(
     monkeypatch, tmp_path
 ) -> None:
-    """Default transport has bounded time and follows CDN redirects."""
+    """Default transport has bounded time and leaves redirects to policy checks."""
     captured: dict[str, object] = {}
 
     class OwnedClient(FakeClient):
@@ -143,7 +164,48 @@ def test_download_images_configures_owned_client_with_thirty_second_timeout(
 
     download_images(["https://images.example/a.jpg"], tmp_path)
 
-    assert captured == {"timeout": 30, "follow_redirects": True}
+    assert captured == {"timeout": 30, "follow_redirects": False}
+
+
+def test_download_images_rejects_http_private_redirect_before_second_request(tmp_path) -> None:
+    """A redirect cannot pivot a permitted HTTPS URL into a private HTTP target."""
+    client = FakeClient(
+        [FakeResponse(status_code=302, location="http://127.0.0.1:8080/secret.jpg")]
+    )
+
+    with pytest.raises(XhsDraftValidationError):
+        download_images(["https://images.example/a.jpg"], tmp_path, client)
+
+    assert client.urls == ["https://images.example/a.jpg"]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_download_images_validates_each_redirect_and_follows_https_hops(tmp_path) -> None:
+    """A safe CDN redirect works only after its destination passes URL policy."""
+    client = FakeClient(
+        [
+            FakeResponse(status_code=302, location="https://cdn.example/a.jpg"),
+            FakeResponse(),
+        ]
+    )
+
+    paths = download_images(["https://images.example/a.jpg"], tmp_path, client)
+
+    assert client.urls == ["https://images.example/a.jpg", "https://cdn.example/a.jpg"]
+    assert client.follow_redirects == [False, False]
+    assert paths[0].read_bytes() == JPEG
+
+
+def test_download_images_rejects_loopback_redirect_without_explicit_opt_in(tmp_path) -> None:
+    """The local-development exception is enforced for every redirect hop."""
+    client = FakeClient(
+        [FakeResponse(status_code=302, location="http://127.0.0.1:8080/a.jpg")]
+    )
+
+    with pytest.raises(XhsDraftValidationError):
+        download_images(["https://images.example/a.jpg"], tmp_path, client)
+
+    assert client.urls == ["https://images.example/a.jpg"]
 
 
 def test_download_images_cleans_partial_files_when_a_stream_fails(tmp_path) -> None:
@@ -170,3 +232,14 @@ def test_download_errors_do_not_expose_source_query_tokens(tmp_path) -> None:
 
     assert token not in raised.value.safe_message
     assert token not in str(raised.value)
+
+
+def test_typed_safe_messages_ignore_constructor_text_and_tokens() -> None:
+    """No caller-supplied text can enter the operator-facing safe message."""
+    token = "xhs-secret-query-token"
+
+    error = XhsAssetDownloadError(f"https://images.example/a.jpg?token={token}")
+
+    assert error.safe_message == XhsAssetDownloadError.default_safe_message
+    assert token not in error.safe_message
+    assert token not in str(error)

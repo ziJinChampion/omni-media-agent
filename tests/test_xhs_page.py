@@ -65,7 +65,6 @@ class FakePage:
         if self.post_click_error is not None:
             raise self.post_click_error
         self.url = self.result_url
-        assert predicate(self.url)
 
     def locator(self, selector: str) -> FakeLocator:
         return FakeLocator(self.rejection_visible)
@@ -75,12 +74,17 @@ class FakeContext:
     def __init__(self, page: FakePage) -> None:
         self.page = page
         self.closed = False
+        self.events: list[str] = []
+        self.close_error: Exception | None = None
 
     def new_page(self) -> FakePage:
         return self.page
 
     def close(self) -> None:
         self.closed = True
+        self.events.append("context")
+        if self.close_error is not None:
+            raise self.close_error
 
 
 class FakeBrowser:
@@ -88,6 +92,7 @@ class FakeBrowser:
         self.context = context
         self.closed = False
         self.storage_state: dict | None = None
+        self.close_error: Exception | None = None
 
     def new_context(self, *, storage_state: dict) -> FakeContext:
         self.storage_state = storage_state
@@ -95,6 +100,9 @@ class FakeBrowser:
 
     def close(self) -> None:
         self.closed = True
+        self.context.events.append("browser")
+        if self.close_error is not None:
+            raise self.close_error
 
 
 class FakePlaywright:
@@ -106,6 +114,7 @@ class FakePlaywright:
         return self
 
     def __exit__(self, *_: object) -> None:
+        self.browser.context.events.append("playwright")
         return None
 
     def launch(self, *, headless: bool) -> FakeBrowser:
@@ -197,3 +206,55 @@ def test_publish_maps_post_click_timeout_to_unknown(monkeypatch, tmp_path) -> No
 
     with pytest.raises(XhsPublishUnknownError):
         driver.publish({}, _draft(), [tmp_path / "one.jpg"])
+
+
+def test_publish_rejects_noncanonical_explore_subdomains(monkeypatch, tmp_path) -> None:
+    """Only the public www canonical note URL can confirm a successful publish."""
+    page = FakePage(result_url="https://creator.xiaohongshu.com/explore/note-123")
+    driver, _ = _driver_with(monkeypatch, page)
+
+    with pytest.raises(XhsPublishUnknownError):
+        driver.publish({}, _draft(), [tmp_path / "one.jpg"])
+
+
+@pytest.mark.parametrize(
+    "result_url",
+    [
+        "https://www.xiaohongshu.com/explore/",
+        "https://www.xiaohongshu.com/explore/note-123/other",
+        "https://www.xiaohongshu.com/explore/note%20123",
+    ],
+)
+def test_publish_rejects_malformed_canonical_note_paths(monkeypatch, tmp_path, result_url) -> None:
+    """The note identifier must be one nonempty URL-safe path segment."""
+    page = FakePage(result_url=result_url)
+    driver, _ = _driver_with(monkeypatch, page)
+
+    with pytest.raises(XhsPublishUnknownError):
+        driver.publish({}, _draft(), [tmp_path / "one.jpg"])
+
+
+def test_publish_closes_browser_resources_before_playwright_manager_exits(
+    monkeypatch, tmp_path
+) -> None:
+    """Browser/context cleanup must happen while the Playwright manager is live."""
+    page = FakePage(initial_url="https://creator.xiaohongshu.com/login")
+    driver, browser = _driver_with(monkeypatch, page)
+
+    with pytest.raises(XhsSessionExpiredError):
+        driver.publish({}, _draft(), [tmp_path / "one.jpg"])
+
+    assert browser.context.events == ["context", "browser", "playwright"]
+
+
+def test_publish_preserves_primary_typed_error_when_cleanup_fails(monkeypatch, tmp_path) -> None:
+    """Cleanup failures must not turn a safe session failure into a raw exception."""
+    page = FakePage(initial_url="https://creator.xiaohongshu.com/login")
+    driver, browser = _driver_with(monkeypatch, page)
+    browser.context.close_error = RuntimeError("cleanup token")
+
+    with pytest.raises(XhsSessionExpiredError):
+        driver.publish({}, _draft(), [tmp_path / "one.jpg"])
+
+    assert browser.context.closed is True
+    assert browser.closed is True
