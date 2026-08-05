@@ -40,20 +40,45 @@ state。
    `POST /accounts/<test-account>/xhs/login`。在打开的浏览器中由操作员完成 QR 或 SMS
    验证；轮询 `GET /accounts/<test-account>/xhs/login/<login_id>`，直至状态为
    `succeeded`。超时或失败时停止，不要反复自动重试。
-3. **验证加密落库。** 只在本地开发数据库中检查 `account_credentials`：
+3. **验证加密落库。** 只在本地开发数据库中检查 `account_credentials`。以下查询只返回
+   布尔检查结果，绝不选择、显示或复制任何加密字段：
 
    ```sql
-   SELECT login_identifier_encrypted, password_encrypted, storage_state_encrypted,
-          session_status
+   SELECT account_name, platform, session_status,
+          login_identifier_encrypted LIKE 'gAAAAA%' AS login_identifier_is_ciphertext,
+          password_encrypted LIKE 'gAAAAA%' AS password_is_ciphertext,
+          storage_state_encrypted LIKE 'gAAAAA%' AS storage_state_is_ciphertext
    FROM account_credentials
-   WHERE account_name = '<test-account>';
+   WHERE account_name = '<test-account>' AND platform = 'xhs';
    ```
 
-   确认三个加密字段均不是可读的账号、密码或 JSON Cookie 内容，且会话状态为 `valid`。
-   不要将查询结果复制到日志或问题单。
-4. **刷新过期会话。** 使该测试账号的会话进入过期状态（仅限本地测试数据），然后从
-   Accounts 页面再次执行有头 QR/SMS 登录。确认新的登录成功后，凭证元数据恢复为
-   `valid`，并且没有暴露 storage state。
+   确认恰好一行、三个布尔值均为 `t`、会话状态为 `valid`。不要改成选择加密字段本身，
+   也不要将任何凭证值复制到终端历史、日志或问题单。
+4. **刷新过期会话。** 此操作只能用于专用测试账号。先用 psql 连接本地 `omni_media`
+   数据库并传入账号名：
+
+   ```bash
+   docker compose exec -it postgres psql -U omni -d omni_media \
+     -v account_name='<test-account>'
+   ```
+
+   然后在同一个 psql 会话中执行以下窄范围事务；查询不得包含任何加密字段：
+
+   ```sql
+   BEGIN;
+   SELECT account_name, platform, session_status
+   FROM account_credentials
+   WHERE account_name=:'account_name' AND platform='xhs';
+
+   UPDATE account_credentials
+   SET session_status='expired'
+   WHERE account_name=:'account_name' AND platform='xhs';
+   ```
+
+   `SELECT` 必须恰好返回专用测试账号的一行，且 psql 必须报告 `UPDATE 1`。如果账号、
+   平台或行数有任何意外，立即执行 `ROLLBACK;` 并停止；不要尝试扩大 `WHERE` 条件。
+   只有结果完全符合预期时才执行 `COMMIT;`。随后从 Accounts 页面再次执行有头 QR/SMS
+   登录，确认成功后凭证元数据恢复为 `valid`，且没有暴露 storage state。
 5. **发布一条测试笔记。** 创建或选择一个已审核、准备发布的测试 job，使用 1–9 张
    已获授权的测试图片，并发布内容清晰标识为测试。记录其 `job_id` 和平台笔记 ID。
    不要发布到非测试账号。
@@ -66,12 +91,15 @@ state。
    WHERE job_id = '<job-id>';
    ```
 
-7. **模拟失效状态。** 仅更新本地测试账号的会话状态为过期，然后尝试发布另一个专用
-   测试 job。确认不创建平台笔记，job 进入失败/需人工处理状态，且前端提示重新登录；
-   完成后重新走第 4 步恢复会话。
-8. **中断后不自动重试。** 对一个新的专用测试 job，在页面提交动作已经发送后中断
-   浏览器或网络连接。确认 job 变为 `ALERT`，保留人工处理信息，并且没有自动重试。
-   在确认平台是否已创建笔记之前，不要重新发布该 job；按 runbook 记录交由人工处理。
+7. **模拟失效状态。** 仅按第 4 步的窄范围事务更新本地专用测试账号，然后尝试发布另一个
+   专用测试 job。确认不创建平台笔记，job 进入失败/需人工处理状态，且前端提示重新登录；
+   完成后重新走第 4 步的有头登录恢复会话。
+8. **中断后不自动重试。** 使用专用测试账号和一个全新的专用测试 job，让发布动作运行在
+   与 API 分离的 publishing worker/process 中；始终保持 uvicorn API 进程运行。在确认向
+   平台发出的提交请求已经发送、但结果尚未持久化时，只断开或终止该 publishing
+   worker/process（不是浏览器、网络或 API）。通过仍在运行的 API 查询该 `job_id`，确认
+   它最终进入 `ALERT` 并保留人工处理信息。此后明确禁止自动重试，也不要再次提交或发布
+   该 `job_id`；平台端是否已创建笔记属于未知状态，必须记录证据并交由人工对账处理。
 
 ## 清理
 

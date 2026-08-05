@@ -74,6 +74,19 @@ docker compose up -d postgres
 [XHS MVP 手工冒烟测试](docs/xhs-mvp-smoke-test.md)。它要求使用专用测试账号，
 并说明会话失效、幂等发布和中断后的人工处理流程。
 
+迁移集成测试只能使用独立的测试数据库，不能使用上面的开发数据库。首次运行时先
+显式创建 `omni_media_test`，然后把测试 URL 指向它：
+
+```bash
+docker compose exec postgres createdb -U omni -O omni omni_media_test
+POSTGRES_TEST_URL=postgresql+psycopg://omni:omni_local@localhost:5432/omni_media_test \
+  .venv/bin/python -m pytest tests/integration/test_postgres_migrations.py -v
+```
+
+如果 `createdb` 报告数据库已存在，只能在确认它是本仓库专用的本地测试数据库后复用。
+测试会拒绝数据库名不以 `_test` 结尾的 URL，在其中创建一次性的随机 schema，且不会
+重置或删除 `public` schema 或数据库。
+
 ## 代码结构
 
 ```

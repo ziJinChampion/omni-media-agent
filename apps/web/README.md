@@ -56,4 +56,15 @@ docker compose up -d postgres
 测试发布只允许使用专用 XHS 测试账号，并按仓库根目录的
 [`docs/xhs-mvp-smoke-test.md`](../../docs/xhs-mvp-smoke-test.md) 执行。
 
+PostgreSQL 迁移集成测试不使用 `omni_media` 开发库。需要验证迁移时，在仓库根目录
+创建专用的 `omni_media_test` 数据库，并使用名称以 `_test` 结尾的 URL：
+
+```bash
+docker compose exec postgres createdb -U omni -O omni omni_media_test
+POSTGRES_TEST_URL=postgresql+psycopg://omni:omni_local@localhost:5432/omni_media_test \
+  .venv/bin/python -m pytest tests/integration/test_postgres_migrations.py -v
+```
+
+测试只创建并清理它自己的随机 schema；不要把 `POSTGRES_TEST_URL` 指向开发或生产库。
+
 > 凭证约束：本目录不包含任何密钥；LLM / 搜索 / 发布平台密钥一律由后端从环境变量读取。

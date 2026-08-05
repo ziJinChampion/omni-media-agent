@@ -3,28 +3,103 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
+import uuid
+from configparser import ConfigParser
 
 import pytest
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.schema import CreateSchema, DropSchema
 
 
 POSTGRES_TEST_URL = os.getenv("POSTGRES_TEST_URL")
 
 
+def test_require_test_database_rejects_production_database() -> None:
+    """A non-test URL cannot be used for migration integration coverage."""
+    with pytest.raises(ValueError, match="database name ending in '_test'"):
+        _require_test_database("postgresql+psycopg://omni:omni_local@localhost/omni_media")
+
+
+def test_database_url_with_schema_sets_only_search_path() -> None:
+    """Alembic receives the generated schema through PostgreSQL connection options."""
+    schema_name = "omni_test_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    configured_url = _database_url_with_schema(
+        "postgresql+psycopg://omni:omni_local@localhost/omni_media_test"
+        "?sslmode=disable&options=-csearch_path%3Dpublic",
+        schema_name,
+    )
+
+    config = ConfigParser()
+    config.add_section("alembic")
+    config.set("alembic", "sqlalchemy.url", configured_url)
+    parsed_url = make_url(config.get("alembic", "sqlalchemy.url"))
+    assert parsed_url.database == "omni_media_test"
+    assert parsed_url.password == "omni_local"
+    assert parsed_url.query == {
+        "options": f"-csearch_path={schema_name}",
+        "sslmode": "disable",
+    }
+
+
+def _require_test_database(database_url: str) -> None:
+    parsed_url = make_url(database_url)
+    if (
+        not parsed_url.drivername.startswith("postgresql")
+        or not parsed_url.database
+        or not parsed_url.database.endswith("_test")
+    ):
+        raise ValueError(
+            "POSTGRES_TEST_URL must be PostgreSQL and use a database name ending in '_test'"
+        )
+
+
+def _require_random_test_schema(schema_name: str) -> None:
+    if re.fullmatch(r"omni_test_[0-9a-f]{32}", schema_name) is None:
+        raise ValueError("refusing to operate on a non-random test schema")
+
+
+def _new_schema_name() -> str:
+    return f"omni_test_{uuid.uuid4().hex}"
+
+
+def _database_url_with_schema(database_url: str, schema_name: str) -> str:
+    _require_test_database(database_url)
+    _require_random_test_schema(schema_name)
+    configured_url = make_url(database_url).update_query_dict(
+        {"options": f"-csearch_path={schema_name}"}
+    )
+    return configured_url.render_as_string(hide_password=False).replace("%", "%%")
+
+
 @pytest.mark.skipif(not POSTGRES_TEST_URL, reason="set POSTGRES_TEST_URL")
 def test_alembic_upgrade_creates_xhs_mvp_schema() -> None:
     """A fresh PostgreSQL upgrade provides the tables and constraints XHS needs."""
-    env = {**os.environ, "DATABASE_URL": POSTGRES_TEST_URL}
-    subprocess.run(
-        [sys.executable, "-m", "alembic", "upgrade", "head"],
-        env=env,
-        check=True,
-    )
-
+    _require_test_database(POSTGRES_TEST_URL)
+    schema_name = _new_schema_name()
     engine = create_engine(POSTGRES_TEST_URL)
+    schema_created = False
     try:
+        with engine.begin() as connection:
+            connection.execute(CreateSchema(schema_name))
+            schema_created = True
+            assert inspect(connection).get_table_names(schema=schema_name) == []
+
+        env = {
+            **os.environ,
+            "DATABASE_URL": _database_url_with_schema(
+                POSTGRES_TEST_URL, schema_name
+            ),
+        }
+        subprocess.run(
+            [sys.executable, "-m", "alembic", "upgrade", "head"],
+            env=env,
+            check=True,
+        )
+
         inspector = inspect(engine)
         assert {
             "accounts",
@@ -32,17 +107,35 @@ def test_alembic_upgrade_creates_xhs_mvp_schema() -> None:
             "publish_records",
             "account_credentials",
             "interactive_logins",
-        } <= set(inspector.get_table_names())
+        } <= set(inspector.get_table_names(schema=schema_name))
         assert {"publish_claim_token", "publish_claimed_at"} <= {
-            column["name"] for column in inspector.get_columns("content_jobs")
+            column["name"]
+            for column in inspector.get_columns("content_jobs", schema=schema_name)
         }
         assert "uq_publish_records_job_id" in {
-            index["name"] for index in inspector.get_indexes("publish_records")
+            index["name"]
+            for index in inspector.get_indexes(
+                "publish_records", schema=schema_name
+            )
         }
         assert "uq_interactive_logins_active_account" in {
-            index["name"] for index in inspector.get_indexes("interactive_logins")
+            index["name"]
+            for index in inspector.get_indexes(
+                "interactive_logins", schema=schema_name
+            )
         }
         with engine.connect() as connection:
-            assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "20260804_0006"
+            head = connection.execute(
+                text(
+                    f'SELECT version_num FROM "{schema_name}".alembic_version'
+                )
+            ).scalar_one()
+            assert head == "20260804_0006"
     finally:
-        engine.dispose()
+        try:
+            if schema_created:
+                _require_random_test_schema(schema_name)
+                with engine.begin() as connection:
+                    connection.execute(DropSchema(schema_name, cascade=True))
+        finally:
+            engine.dispose()
