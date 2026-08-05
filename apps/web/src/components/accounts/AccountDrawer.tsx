@@ -18,6 +18,7 @@ import {
 import AccountAvatar from '@/components/AccountAvatar';
 import PlatformIcon from '@/components/PlatformIcon';
 import StatusBadge from '@/components/StatusBadge';
+import XhsSessionPanel from './XhsSessionPanel';
 import { bucketByDay, humanCron, personaPlatform, PERSONA_COLORS, relTime } from './utils';
 
 interface Props {
@@ -110,8 +111,14 @@ function DrawerBody({ account, jobs, onTrigger }: { account: AccountConfig; jobs
         </button>
       </Block>
 
+      {account.platform === 'xhs' && (
+        <Block index={1}>
+          <XhsSessionPanel accountName={account.name} />
+        </Block>
+      )}
+
       {/* 2 config definition list */}
-      <Block title="配置清单" index={1}>
+      <Block title="配置清单" index={2}>
         <dl className="grid grid-cols-2 gap-x-4 gap-y-3.5 rounded-[12px] border border-border-subtle bg-glass p-4">
           <div>
             <dt className="text-[10.5px] text-text-muted">调度</dt>
@@ -155,7 +162,7 @@ function DrawerBody({ account, jobs, onTrigger }: { account: AccountConfig; jobs
       </Block>
 
       {/* 3 run overview */}
-      <Block title="运行概览" index={2}>
+      <Block title="运行概览" index={3}>
         <div className="grid grid-cols-3 gap-3">
           {stats.map((s) => (
             <div key={s.label} className="rounded-[12px] border border-border-subtle bg-glass px-3 py-2.5 text-center">
@@ -169,7 +176,7 @@ function DrawerBody({ account, jobs, onTrigger }: { account: AccountConfig; jobs
       </Block>
 
       {/* 4 recent jobs */}
-      <Block title="该账号最近工单" index={3}>
+      <Block title="该账号最近工单" index={4}>
         {recent.length === 0 ? (
           <p className="rounded-[12px] border border-border-subtle bg-glass py-6 text-center text-[12px] text-text-muted">
             暂无工单 · 点击上方「立即触发」发起首次内容生产

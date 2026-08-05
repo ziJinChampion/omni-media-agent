@@ -9,7 +9,9 @@
 
 import type {
   AccountConfig,
+  CredentialPublic,
   HealthResponse,
+  InteractiveLoginPublic,
   JobDetail,
   JobsFilter,
   JobSummary,
@@ -30,7 +32,7 @@ export const API_BASE: string = import.meta.env.VITE_API_BASE ?? '/api';
 const TIMEOUT_MS = 5_000;
 
 /* ------------------------------------------------------------------ */
-/* global mock-mode flag (module store + subscribers)                  */
+/* mock-mode flag (module store + subscribers)                         */
 /* ------------------------------------------------------------------ */
 
 let mockMode = false;
@@ -154,4 +156,30 @@ export function rejectJob(jobId: string, reason?: string): Promise<JobSummary> {
       }),
     () => mockRejectJob(jobId, reason),
   );
+}
+
+/* ------------------------------------------------------------------ */
+/* XHS credentials and interactive login (never use browser mock data) */
+/* ------------------------------------------------------------------ */
+
+export function getCredentials(name: string): Promise<CredentialPublic> {
+  return request(`/accounts/${encodeURIComponent(name)}/credentials`);
+}
+
+export function saveCredentials(
+  name: string,
+  credentials: { login_identifier: string; password?: string },
+): Promise<CredentialPublic> {
+  return request(`/accounts/${encodeURIComponent(name)}/credentials`, {
+    method: 'POST',
+    body: JSON.stringify(credentials),
+  });
+}
+
+export function startXhsLogin(name: string): Promise<{ login_id: string }> {
+  return request(`/accounts/${encodeURIComponent(name)}/xhs/login`, { method: 'POST' });
+}
+
+export function getXhsLogin(name: string, loginId: string): Promise<InteractiveLoginPublic> {
+  return request(`/accounts/${encodeURIComponent(name)}/xhs/login/${encodeURIComponent(loginId)}`);
 }

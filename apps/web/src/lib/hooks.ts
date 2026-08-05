@@ -7,16 +7,20 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
 import {
   approveJob,
+  getCredentials,
   getAccounts,
   getHealth,
   getJob,
   getJobs,
+  getXhsLogin,
   isMockMode,
   rejectJob,
+  saveCredentials,
+  startXhsLogin,
   subscribeMockMode,
   triggerAccount,
 } from './api';
-import type { JobsFilter, JobStatus } from './types';
+import type { InteractiveLoginPublic, JobsFilter, JobStatus } from './types';
 
 export const REFETCH_INTERVAL = 10_000;
 
@@ -25,6 +29,8 @@ export const queryKeys = {
   accounts: ['accounts'] as const,
   jobs: (filters?: JobsFilter) => ['jobs', filters ?? {}] as const,
   job: (id: string) => ['job', id] as const,
+  credentials: (name: string) => ['credentials', name] as const,
+  xhsLogin: (name: string, loginId: string) => ['xhs-login', name, loginId] as const,
 };
 
 /** global mock-mode flag, reactive */
@@ -65,6 +71,48 @@ export function useJobDetail(jobId: string | null | undefined) {
     queryFn: () => getJob(jobId as string),
     enabled: !!jobId,
     refetchInterval: REFETCH_INTERVAL,
+    retry: 1,
+  });
+}
+
+export function useCredentials(accountName: string) {
+  return useQuery({
+    queryKey: queryKeys.credentials(accountName),
+    queryFn: () => getCredentials(accountName),
+    enabled: !!accountName,
+    retry: 1,
+  });
+}
+
+export function useSaveCredentials(accountName: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (credentials: { login_identifier: string; password?: string }) => saveCredentials(accountName, credentials),
+    onSuccess: (credential) => {
+      qc.setQueryData(queryKeys.credentials(accountName), credential);
+    },
+  });
+}
+
+export function useStartXhsLogin(accountName: string) {
+  return useMutation({ mutationFn: () => startXhsLogin(accountName) });
+}
+
+const TERMINAL_LOGIN_STATUSES: InteractiveLoginPublic['status'][] = ['succeeded', 'failed', 'timed_out'];
+
+export function isTerminalLoginStatus(status: InteractiveLoginPublic['status']): boolean {
+  return TERMINAL_LOGIN_STATUSES.includes(status);
+}
+
+export function useXhsLoginStatus(accountName: string, loginId: string | null) {
+  return useQuery({
+    queryKey: queryKeys.xhsLogin(accountName, loginId ?? ''),
+    queryFn: () => getXhsLogin(accountName, loginId as string),
+    enabled: !!accountName && !!loginId,
+    refetchInterval: (query) => {
+      const status = query.state.data?.status as InteractiveLoginPublic['status'] | undefined;
+      return status && isTerminalLoginStatus(status) ? false : 2_000;
+    },
     retry: 1,
   });
 }

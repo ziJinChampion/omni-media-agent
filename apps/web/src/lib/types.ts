@@ -111,6 +111,27 @@ export interface TriggerResponse {
   job_id: string;
 }
 
+/** Redacted credential metadata returned by the account credentials API. */
+export interface CredentialPublic {
+  account_name: string;
+  platform: Platform;
+  login_identifier_masked: string;
+  session_status: 'missing' | 'valid' | 'expired' | 'login_in_progress' | 'error';
+  session_updated_at: string | null;
+  last_login_error: string | null;
+}
+
+/** Public status for a human-operated XHS browser login. */
+export interface InteractiveLoginPublic {
+  login_id: string;
+  account_name: string;
+  status: 'pending' | 'waiting_for_user' | 'succeeded' | 'failed' | 'timed_out';
+  error: string | null;
+  created_at: string;
+  updated_at: string;
+  finished_at: string | null;
+}
+
 /** Ordered in-progress pipeline (production → distribution) */
 export const IN_PROGRESS_STATUSES: JobStatus[] = [
   'researching',
