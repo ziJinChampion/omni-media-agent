@@ -205,6 +205,8 @@ def approve_job(job_id: str, session: Session = Depends(get_db)) -> dict[str, An
         if not is_xhs or row.status not in {
             JobStatus.PUBLISHING.value,
             JobStatus.PUBLISHED.value,
+            JobStatus.FAILED.value,
+            JobStatus.ALERT.value,
         }:
             row.status = JobStatus.ALERT.value
             row.error = update.get("error") or "publish requires manual review"

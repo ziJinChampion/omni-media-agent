@@ -12,6 +12,7 @@ from cryptography.fernet import Fernet
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import sessionmaker
 
+from apps.api import main as api_main
 from apps.api.main import approve_job
 from core.accounts.credentials import CredentialRepository
 from core.agents import nodes
@@ -33,6 +34,7 @@ from core.publishers import xhs
 from core.publishers.base import _registry, get_adapter
 from core.publishers.xhs import XhsAdapter
 from core.publishers.xhs_errors import (
+    XhsPublishRejectedError,
     XhsPublishUnknownError,
     XhsSessionExpiredError,
 )
@@ -62,9 +64,11 @@ class RaisingPageDriver:
 
 
 class ContendingPageDriver:
-    def __init__(self, contender: XhsAdapter) -> None:
+    def __init__(self, contender: XhsAdapter, session_factory) -> None:
         self._contender = contender
+        self._session_factory = session_factory
         self.calls: list[tuple[dict, DraftContent, list[Path]]] = []
+        self.claim_status: str | None = None
 
     def publish(
         self, storage_state: dict, draft: DraftContent, image_paths: list[Path]
@@ -72,6 +76,8 @@ class ContendingPageDriver:
         self.calls.append((storage_state, draft, image_paths))
         with pytest.raises(XhsPublishUnknownError):
             self._contender.publish(draft, "job-claim")
+        with self._session_factory() as session:
+            self.claim_status = session.get(ContentJobRow, "job-claim").status
         return "note-winner"
 
 
@@ -230,7 +236,7 @@ def test_concurrent_claim_allows_only_one_browser_submission(
     _seed_job(session_factory, "job-claim")
     losing_driver = RecordingPageDriver("note-loser")
     losing_adapter = XhsAdapter("xhs-a", session_factory, losing_driver)
-    winning_driver = ContendingPageDriver(losing_adapter)
+    winning_driver = ContendingPageDriver(losing_adapter, session_factory)
 
     result = XhsAdapter("xhs-a", session_factory, winning_driver).publish(
         _draft(), "job-claim"
@@ -239,7 +245,77 @@ def test_concurrent_claim_allows_only_one_browser_submission(
     assert result.platform_post_id == "note-winner"
     assert len(winning_driver.calls) == 1
     assert losing_driver.calls == []
+    assert winning_driver.claim_status == JobStatus.ALERT.value
     assert [record.platform_post_id for record in _publish_records(session_factory, "job-claim")] == ["note-winner"]
+
+
+def test_claim_token_survives_sessions_and_authorizes_the_original_winner(
+    session_factory, seeded_credentials, downloaded_images
+) -> None:
+    """A loser can alert an unknown claim, but only its persisted owner may finish it."""
+    _seed_job(session_factory, "job-token")
+    winner = XhsAdapter("xhs-a", session_factory, RecordingPageDriver("note-token"))
+    token = winner._claim_job("job-token")
+    assert token is not None
+
+    with pytest.raises(XhsPublishUnknownError):
+        XhsAdapter("xhs-a", session_factory, RecordingPageDriver()).publish(
+            _draft(), "job-token"
+        )
+    with session_factory() as session:
+        alerted = session.get(ContentJobRow, "job-token")
+        assert alerted.status == JobStatus.ALERT.value
+        assert alerted.publish_claim_token == token
+
+    result = winner._persist_result("job-token", "note-token", token)
+
+    assert result.platform_post_id == "note-token"
+    with session_factory() as session:
+        completed = session.get(ContentJobRow, "job-token")
+        assert completed.status == JobStatus.PUBLISHED.value
+        assert completed.publish_claim_token is None
+
+
+def test_wrong_claim_token_cannot_finish_an_alerted_job(
+    session_factory, seeded_credentials, downloaded_images
+) -> None:
+    """Token mismatch must not create a post or change the claimant's terminal state."""
+    _seed_job(session_factory, "job-wrong-token")
+    winner = XhsAdapter("xhs-a", session_factory, RecordingPageDriver())
+    token = winner._claim_job("job-wrong-token")
+    assert token is not None
+    winner._finish_claim(
+        "job-wrong-token", token, JobStatus.ALERT, XhsPublishUnknownError()
+    )
+
+    with pytest.raises(XhsPublishUnknownError):
+        winner._persist_result("job-wrong-token", "wrong-note", "not-the-owner")
+
+    assert _publish_records(session_factory, "job-wrong-token") == []
+    with session_factory() as session:
+        row = session.get(ContentJobRow, "job-wrong-token")
+        assert row.status == JobStatus.ALERT.value
+        assert row.publish_claim_token == token
+
+
+def test_claim_owner_can_finish_known_failure_after_a_loser_alerts(
+    session_factory, seeded_credentials, downloaded_images
+) -> None:
+    """A later explicit rejection is authoritative only for the original token holder."""
+    _seed_job(session_factory, "job-known-failure")
+    owner = XhsAdapter("xhs-a", session_factory, RecordingPageDriver())
+    token = owner._claim_job("job-known-failure")
+    assert token is not None
+    owner._mark_unknown_claim_alert("job-known-failure")
+
+    owner._finish_claim(
+        "job-known-failure", token, JobStatus.FAILED, XhsPublishRejectedError()
+    )
+
+    with session_factory() as session:
+        row = session.get(ContentJobRow, "job-known-failure")
+        assert row.status == JobStatus.FAILED.value
+        assert row.publish_claim_token is None
 
 
 @pytest.mark.parametrize(
@@ -362,6 +438,54 @@ def test_approval_does_not_insert_a_second_record_when_adapter_already_persisted
             select(PublishRecordRow).where(PublishRecordRow.job_id == "job-6")
         ).all()
     assert [record.platform_post_id for record in records] == ["mock-job-6"]
+
+
+def test_api_loser_does_not_overwrite_winner_failed_status(
+    session_factory, monkeypatch
+) -> None:
+    """An alert returned by a losing approval must leave a winner's FAILED state intact."""
+    account = AccountConfig(
+        name="xhs-a",
+        platform=Platform.XHS,
+        vertical=Vertical.CUSTOM,
+        keywords=["cats"],
+        cron="0 9 * * *",
+        human_review=True,
+    )
+    state = {
+        "job_id": "job-api-loser",
+        "account": account.model_dump(mode="json"),
+        "draft": _draft().model_dump(mode="json"),
+    }
+    with session_factory() as session:
+        session.add(
+            ContentJobRow(
+                id="job-api-loser",
+                account_name="xhs-a",
+                status=JobStatus.AWAITING_HUMAN.value,
+                topic="cats",
+                state_json=json.dumps(state),
+                judge_json=None,
+                error=None,
+                retry_count=0,
+            )
+        )
+        session.commit()
+
+        def losing_publish(_: dict) -> dict:
+            with session_factory() as winner_session:
+                winner = winner_session.get(ContentJobRow, "job-api-loser")
+                winner.status = JobStatus.FAILED.value
+                winner.error = "XHS rejected the post"
+                winner_session.commit()
+            return {"status": JobStatus.ALERT, "error": "publish requires manual review"}
+
+        monkeypatch.setattr(api_main, "node_publish", losing_publish)
+        response = approve_job("job-api-loser", session)
+
+    assert response["status"] == JobStatus.FAILED.value
+    with session_factory() as session:
+        assert session.get(ContentJobRow, "job-api-loser").status == JobStatus.FAILED.value
 
 
 def test_conflict_safe_publish_record_reloads_the_concurrent_winner(session_factory) -> None:

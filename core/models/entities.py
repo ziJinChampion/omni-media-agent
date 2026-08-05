@@ -48,6 +48,8 @@ class ContentJobRow(Base):
     judge_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     retry_count: Mapped[int] = mapped_column(nullable=False, default=0)
+    publish_claim_token: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    publish_claimed_at: Mapped[datetime | None] = mapped_column(nullable=True)
     created_at: Mapped[datetime] = mapped_column(nullable=False, default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         nullable=False, default=_utcnow, onupdate=_utcnow
