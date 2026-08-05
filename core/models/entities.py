@@ -10,8 +10,9 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import ForeignKey, Index, String, Text, text
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy import ForeignKey, Index, String, Text, select, text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 
 def _utcnow() -> datetime:
@@ -64,6 +65,43 @@ class PublishRecordRow(Base):
     platform_post_id: Mapped[str] = mapped_column(String(128), nullable=False)
     published_at: Mapped[datetime] = mapped_column(nullable=False, default=_utcnow)
     metrics_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")  # Metrics JSON
+
+
+def ensure_publish_record(
+    session: Session,
+    *,
+    job_id: str,
+    platform: str,
+    platform_post_id: str,
+    published_at: datetime,
+    metrics_json: str,
+) -> PublishRecordRow:
+    """Return the one durable publish record, tolerating a concurrent insert."""
+    existing = session.scalar(
+        select(PublishRecordRow).where(PublishRecordRow.job_id == job_id)
+    )
+    if existing is not None:
+        return existing
+
+    record = PublishRecordRow(
+        job_id=job_id,
+        platform=platform,
+        platform_post_id=platform_post_id,
+        published_at=published_at,
+        metrics_json=metrics_json,
+    )
+    try:
+        with session.begin_nested():
+            session.add(record)
+            session.flush()
+    except IntegrityError:
+        existing = session.scalar(
+            select(PublishRecordRow).where(PublishRecordRow.job_id == job_id)
+        )
+        if existing is not None:
+            return existing
+        raise
+    return record
 
 
 class AccountCredentialRow(Base):

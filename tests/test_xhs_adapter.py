@@ -3,18 +3,25 @@
 from __future__ import annotations
 
 import json
+import importlib.util
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 from cryptography.fernet import Fernet
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import sessionmaker
 
 from apps.api.main import approve_job
 from core.accounts.credentials import CredentialRepository
 from core.agents import nodes
-from core.models.entities import Base, ContentJobRow, PublishRecordRow
+from core.models import entities
+from core.models.entities import (
+    AccountCredentialRow,
+    Base,
+    ContentJobRow,
+    PublishRecordRow,
+)
 from core.models.schemas import (
     AccountConfig,
     DraftContent,
@@ -25,7 +32,10 @@ from core.models.schemas import (
 from core.publishers import xhs
 from core.publishers.base import _registry, get_adapter
 from core.publishers.xhs import XhsAdapter
-from core.publishers.xhs_errors import XhsPublishUnknownError, XhsSessionExpiredError
+from core.publishers.xhs_errors import (
+    XhsPublishUnknownError,
+    XhsSessionExpiredError,
+)
 from core.security.credentials import CredentialCipher
 
 
@@ -49,6 +59,20 @@ class RaisingPageDriver:
         self, storage_state: dict, draft: DraftContent, image_paths: list[Path]
     ) -> str:
         raise self.error
+
+
+class ContendingPageDriver:
+    def __init__(self, contender: XhsAdapter) -> None:
+        self._contender = contender
+        self.calls: list[tuple[dict, DraftContent, list[Path]]] = []
+
+    def publish(
+        self, storage_state: dict, draft: DraftContent, image_paths: list[Path]
+    ) -> str:
+        self.calls.append((storage_state, draft, image_paths))
+        with pytest.raises(XhsPublishUnknownError):
+            self._contender.publish(draft, "job-claim")
+        return "note-winner"
 
 
 @pytest.fixture(autouse=True)
@@ -99,7 +123,7 @@ def _seed_job(session_factory, job_id: str) -> None:
             ContentJobRow(
                 id=job_id,
                 account_name="xhs-a",
-                status=JobStatus.PUBLISHING.value,
+                status=JobStatus.PENDING.value,
                 topic="cats",
                 state_json="{}",
                 judge_json=None,
@@ -199,6 +223,53 @@ def test_repeated_successful_publish_uses_the_single_existing_record(
     assert len(_publish_records(session_factory, "job-3")) == 1
 
 
+def test_concurrent_claim_allows_only_one_browser_submission(
+    session_factory, seeded_credentials, downloaded_images
+) -> None:
+    """A second worker must lose its database claim before it can submit a post."""
+    _seed_job(session_factory, "job-claim")
+    losing_driver = RecordingPageDriver("note-loser")
+    losing_adapter = XhsAdapter("xhs-a", session_factory, losing_driver)
+    winning_driver = ContendingPageDriver(losing_adapter)
+
+    result = XhsAdapter("xhs-a", session_factory, winning_driver).publish(
+        _draft(), "job-claim"
+    )
+
+    assert result.platform_post_id == "note-winner"
+    assert len(winning_driver.calls) == 1
+    assert losing_driver.calls == []
+    assert [record.platform_post_id for record in _publish_records(session_factory, "job-claim")] == ["note-winner"]
+
+
+@pytest.mark.parametrize(
+    "session_status",
+    ["missing", "expired", "error", "login_in_progress"],
+)
+def test_nonvalid_stored_session_never_reaches_browser(
+    session_factory,
+    seeded_credentials,
+    downloaded_images,
+    session_status: str,
+) -> None:
+    """Stale encrypted state alone is not authorization to publish."""
+    job_id = f"job-{session_status}"
+    _seed_job(session_factory, job_id)
+    with session_factory() as session:
+        credential = session.get(AccountCredentialRow, "xhs-a")
+        assert credential is not None
+        credential.session_status = session_status
+        session.commit()
+    driver = RecordingPageDriver()
+
+    with pytest.raises(XhsSessionExpiredError):
+        XhsAdapter("xhs-a", session_factory, driver).publish(_draft(), job_id)
+
+    assert driver.calls == []
+    with session_factory() as session:
+        assert session.get(AccountCredentialRow, "xhs-a").session_status == "expired"
+
+
 def test_expired_session_marks_credential_expired(
     session_factory, seeded_credentials, downloaded_images, cipher: CredentialCipher
 ) -> None:
@@ -229,6 +300,8 @@ def test_unknown_outcome_is_not_persisted_as_success_and_alerts_pipeline(
     with pytest.raises(XhsPublishUnknownError):
         adapter.publish(_draft(), "job-5")
     assert _publish_records(session_factory, "job-5") == []
+    with session_factory() as session:
+        assert session.get(ContentJobRow, "job-5").status == JobStatus.ALERT.value
 
     account = AccountConfig(
         name="xhs-a",
@@ -289,3 +362,59 @@ def test_approval_does_not_insert_a_second_record_when_adapter_already_persisted
             select(PublishRecordRow).where(PublishRecordRow.job_id == "job-6")
         ).all()
     assert [record.platform_post_id for record in records] == ["mock-job-6"]
+
+
+def test_conflict_safe_publish_record_reloads_the_concurrent_winner(session_factory) -> None:
+    """A fallback insert race must return the winner instead of leaking IntegrityError."""
+    _seed_job(session_factory, "job-race")
+    injected = False
+
+    @event.listens_for(session_factory.class_, "before_flush")
+    def add_concurrent_winner(session, flush_context, instances) -> None:
+        nonlocal injected
+        if injected:
+            return
+        injected = True
+        with session_factory() as concurrent_session:
+            concurrent_session.add(
+                PublishRecordRow(
+                    job_id="job-race",
+                    platform=Platform.MOCK.value,
+                    platform_post_id="winner-note",
+                    published_at=datetime.now(timezone.utc),
+                    metrics_json="{}",
+                )
+            )
+            concurrent_session.commit()
+
+    try:
+        with session_factory() as session:
+            record = entities.ensure_publish_record(
+                session,
+                job_id="job-race",
+                platform=Platform.MOCK.value,
+                platform_post_id="loser-note",
+                published_at=datetime.now(timezone.utc),
+                metrics_json="{}",
+            )
+            session.commit()
+    finally:
+        event.remove(session_factory.class_, "before_flush", add_concurrent_winner)
+
+    assert record.platform_post_id == "winner-note"
+    assert [item.platform_post_id for item in _publish_records(session_factory, "job-race")] == ["winner-note"]
+
+
+def test_publish_record_unique_migration_rejects_historical_duplicates() -> None:
+    """A migration must stop with an actionable error instead of silently discarding posts."""
+    migration_path = Path(__file__).parents[1] / "alembic/versions/20260804_0005_publish_job_unique.py"
+    spec = importlib.util.spec_from_file_location("publish_job_unique", migration_path)
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    engine = create_engine("sqlite://")
+    with engine.begin() as connection:
+        connection.exec_driver_sql("CREATE TABLE publish_records (job_id VARCHAR(36))")
+        connection.exec_driver_sql("INSERT INTO publish_records (job_id) VALUES ('duplicate-job'), ('duplicate-job')")
+        with pytest.raises(RuntimeError, match="duplicate publish records"):
+            migration._raise_if_duplicate_job_ids(connection)

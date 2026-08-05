@@ -7,16 +7,22 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Callable
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from core.accounts.credentials import CredentialRepository
 from core.config import Settings
 from core.models.db import get_session
-from core.models.entities import AccountCredentialRow, PublishRecordRow
+from core.models.entities import (
+    AccountCredentialRow,
+    ContentJobRow,
+    PublishRecordRow,
+    ensure_publish_record,
+)
 from core.models.schemas import (
     DraftContent,
+    JobStatus,
     Metrics,
     Platform,
     PublishResult,
@@ -33,7 +39,7 @@ from core.security.credentials import CredentialCipher
 
 
 class XhsAdapter:
-    """Publish for one XHS account, using the database as the idempotency ledger."""
+    """Publish for one XHS account, using a committed job claim as the gate."""
 
     platform: Platform = Platform.XHS
 
@@ -65,13 +71,20 @@ class XhsAdapter:
             return False
 
     def publish(self, draft: DraftContent, job_id: str) -> PublishResult:
-        """Publish once per job, returning the persisted result on every replay."""
+        """Publish once per job; a losing claim never reaches the page driver."""
         try:
             existing = self._existing_record(job_id)
         except SQLAlchemyError:
             raise XhsPublishError() from None
         if existing is not None:
             return self._result_from_record(existing)
+
+        if not self._claim_job(job_id):
+            existing = self._existing_record(job_id)
+            if existing is not None:
+                return self._result_from_record(existing)
+            # A live or crashed claimant may already have submitted the post.
+            raise XhsPublishUnknownError()
 
         try:
             storage_state = self._storage_state()
@@ -80,21 +93,33 @@ class XhsAdapter:
                 platform_post_id = self._page_driver.publish(
                     storage_state, draft, image_paths
                 )
-        except XhsSessionExpiredError:
+        except XhsSessionExpiredError as exc:
             self._mark_session_expired()
+            self._finish_claim(job_id, JobStatus.FAILED, exc)
             raise
-        except XhsPublishError:
+        except XhsPublishUnknownError as exc:
+            self._finish_claim(job_id, JobStatus.ALERT, exc)
+            raise
+        except XhsPublishError as exc:
+            self._finish_claim(job_id, JobStatus.FAILED, exc)
             raise
         except Exception:
-            raise XhsPublishError() from None
+            failure = XhsPublishError()
+            self._finish_claim(job_id, JobStatus.FAILED, failure)
+            raise failure from None
 
         try:
             return self._persist_result(job_id, platform_post_id)
-        except XhsPublishError:
+        except XhsPublishUnknownError as exc:
+            self._finish_claim(job_id, JobStatus.ALERT, exc)
+            raise
+        except XhsPublishError as exc:
+            self._finish_claim(job_id, JobStatus.FAILED, exc)
             raise
         except SQLAlchemyError:
-            # A confirmed browser outcome without a durable record must be reconciled.
-            raise XhsPublishUnknownError() from None
+            unknown = XhsPublishUnknownError()
+            self._finish_claim(job_id, JobStatus.ALERT, unknown)
+            raise unknown from None
 
     def fetch_metrics(self, platform_post_id: str) -> Metrics:
         raise NotImplementedError("XHS metrics collection is not implemented")
@@ -104,14 +129,17 @@ class XhsAdapter:
 
     def _storage_state(self) -> dict:
         with self._session_factory() as session:
+            row = session.get(AccountCredentialRow, self._account_name)
+            if (
+                row is None
+                or row.platform != self.platform.value
+                or row.session_status != SessionStatus.VALID.value
+            ):
+                raise XhsSessionExpiredError()
             secrets = CredentialRepository(session, self._cipher()).get_secrets(
                 self._account_name
             )
-        if (
-            secrets is None
-            or secrets.platform is not Platform.XHS
-            or secrets.storage_state is None
-        ):
+        if secrets is None or secrets.storage_state is None:
             raise XhsSessionExpiredError()
         return secrets.storage_state
 
@@ -121,18 +149,36 @@ class XhsAdapter:
                 select(PublishRecordRow).where(PublishRecordRow.job_id == job_id)
             )
 
+    def _claim_job(self, job_id: str) -> bool:
+        with self._session_factory() as session:
+            claim = session.execute(
+                update(ContentJobRow)
+                .where(
+                    ContentJobRow.id == job_id,
+                    ContentJobRow.status.in_(
+                        (JobStatus.PENDING.value, JobStatus.AWAITING_HUMAN.value)
+                    ),
+                )
+                .values(
+                    status=JobStatus.PUBLISHING.value,
+                    error=None,
+                    updated_at=datetime.now(timezone.utc),
+                )
+            )
+            session.commit()
+            return claim.rowcount == 1
+
     def _persist_result(self, job_id: str, platform_post_id: str) -> PublishResult:
         with self._session_factory() as session:
-            record = PublishRecordRow(
-                job_id=job_id,
-                platform=self.platform.value,
-                platform_post_id=platform_post_id,
-                published_at=datetime.now(timezone.utc),
-                metrics_json=Metrics().model_dump_json(),
-            )
-            session.add(record)
             try:
-                session.commit()
+                record = ensure_publish_record(
+                    session,
+                    job_id=job_id,
+                    platform=self.platform.value,
+                    platform_post_id=platform_post_id,
+                    published_at=datetime.now(timezone.utc),
+                    metrics_json=Metrics().model_dump_json(),
+                )
             except IntegrityError:
                 session.rollback()
                 existing = session.scalar(
@@ -140,8 +186,50 @@ class XhsAdapter:
                 )
                 if existing is not None:
                     return self._result_from_record(existing)
-                raise XhsPublishError() from None
+                raise XhsPublishUnknownError() from None
+
+            completed = session.execute(
+                update(ContentJobRow)
+                .where(
+                    ContentJobRow.id == job_id,
+                    ContentJobRow.status == JobStatus.PUBLISHING.value,
+                )
+                .values(
+                    status=JobStatus.PUBLISHED.value,
+                    error=None,
+                    updated_at=datetime.now(timezone.utc),
+                )
+            )
+            if completed.rowcount != 1:
+                session.rollback()
+                raise XhsPublishUnknownError()
+            try:
+                session.commit()
+            except SQLAlchemyError:
+                session.rollback()
+                raise XhsPublishUnknownError() from None
             return self._result_from_record(record)
+
+    def _finish_claim(
+        self, job_id: str, status: JobStatus, error: XhsPublishError
+    ) -> None:
+        try:
+            with self._session_factory() as session:
+                session.execute(
+                    update(ContentJobRow)
+                    .where(
+                        ContentJobRow.id == job_id,
+                        ContentJobRow.status == JobStatus.PUBLISHING.value,
+                    )
+                    .values(
+                        status=status.value,
+                        error=error.safe_message,
+                        updated_at=datetime.now(timezone.utc),
+                    )
+                )
+                session.commit()
+        except SQLAlchemyError:
+            return
 
     def _mark_session_expired(self) -> None:
         try:

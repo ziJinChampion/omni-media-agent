@@ -10,7 +10,6 @@ from typing import Any
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, StateGraph
-from sqlalchemy import select
 
 from core.agents.nodes import (
     node_collect_images,
@@ -24,8 +23,8 @@ from core.agents.nodes import (
 )
 from core.agents.state import PipelineState
 from core.models.db import get_session, init_db
-from core.models.entities import ContentJobRow, PublishRecordRow
-from core.models.schemas import AccountConfig, JobStatus
+from core.models.entities import ContentJobRow, ensure_publish_record
+from core.models.schemas import AccountConfig, JobStatus, Metrics, Platform
 
 logger = logging.getLogger(__name__)
 
@@ -140,36 +139,49 @@ def run_job(account: AccountConfig, job_id: str | None = None) -> PipelineState:
     with get_session() as session:
         row = session.get(ContentJobRow, job_id)
         if row is not None:
-            row.status = status.value if isinstance(status, JobStatus) else str(status)
+            status_value = status.value if isinstance(status, JobStatus) else str(status)
+            preserve_claimed_xhs_status = (
+                account.platform is Platform.XHS
+                and status_value
+                in {
+                    JobStatus.PUBLISHED.value,
+                    JobStatus.FAILED.value,
+                    JobStatus.ALERT.value,
+                }
+                and row.status
+                in {
+                    JobStatus.PUBLISHING.value,
+                    JobStatus.PUBLISHED.value,
+                    JobStatus.FAILED.value,
+                    JobStatus.ALERT.value,
+                }
+            )
+            if not preserve_claimed_xhs_status:
+                row.status = status_value
+                row.error = error
             row.topic = topic
             row.state_json = _serialize_state(final_state)
             row.judge_json = (
                 judge.model_dump_json() if judge is not None else None
             )
-            row.error = error
             row.updated_at = datetime.now(timezone.utc)
 
         if status == JobStatus.PUBLISHED:
             publish_result = final_state.get("publish_result")
-            existing_record = session.scalar(
-                select(PublishRecordRow).where(PublishRecordRow.job_id == job_id)
+            ensure_publish_record(
+                session,
+                job_id=job_id,
+                platform=account.platform.value,
+                platform_post_id=(
+                    publish_result.platform_post_id if publish_result else ""
+                ),
+                published_at=(
+                    publish_result.published_at
+                    if publish_result and publish_result.published_at
+                    else datetime.now(timezone.utc)
+                ),
+                metrics_json=Metrics().model_dump_json(),
             )
-            if existing_record is None:
-                session.add(
-                    PublishRecordRow(
-                        job_id=job_id,
-                        platform=account.platform.value,
-                        platform_post_id=(
-                            publish_result.platform_post_id if publish_result else None
-                        ),
-                        published_at=(
-                            publish_result.published_at
-                            if publish_result and publish_result.published_at
-                            else datetime.now(timezone.utc)
-                        ),
-                        metrics_json="{}",
-                    )
-                )
         session.commit()
 
     logger.info("run_job %s finished with status=%s", job_id, status)

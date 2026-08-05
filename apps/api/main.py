@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from core.agents.graph import run_job
 from core.agents.nodes import node_publish
 from core.models.db import init_db
-from core.models.entities import ContentJobRow, PublishRecordRow
+from core.models.entities import ContentJobRow, ensure_publish_record
 from core.models.schemas import (
     AccountConfig,
     DraftContent,
@@ -26,6 +26,7 @@ from core.models.schemas import (
     JudgeScore,
     Material,
     Metrics,
+    Platform,
 )
 from core.scheduler.scheduler import load_account_configs
 
@@ -180,34 +181,39 @@ def approve_job(job_id: str, session: Session = Depends(get_db)) -> dict[str, An
         raise HTTPException(status_code=422, detail=row.error) from None
     state.update(update)
 
+    account = state.get("account")
+    platform = account.platform if account is not None else None
+    is_xhs = platform is Platform.XHS
+    if is_xhs:
+        session.refresh(row)
+
     publish_result = update.get("publish_result")
     if publish_result is not None and publish_result.success:
-        row.status = JobStatus.PUBLISHED.value
+        if not is_xhs or row.status != JobStatus.PUBLISHING.value:
+            row.status = JobStatus.PUBLISHED.value
         row.error = None
-        account = state.get("account")
-        platform = account.platform if account is not None else None
         platform_value = platform.value if isinstance(platform, Enum) else platform
-        existing_record = session.scalar(
-            select(PublishRecordRow).where(PublishRecordRow.job_id == row.id)
+        ensure_publish_record(
+            session,
+            job_id=row.id,
+            platform=platform_value,
+            platform_post_id=publish_result.platform_post_id,
+            published_at=publish_result.published_at or datetime.now(timezone.utc),
+            metrics_json=Metrics().model_dump_json(),
         )
-        if existing_record is None:
-            session.add(
-                PublishRecordRow(
-                    job_id=row.id,
-                    platform=platform_value,
-                    platform_post_id=publish_result.platform_post_id,
-                    published_at=publish_result.published_at or datetime.now(timezone.utc),
-                    metrics_json=Metrics().model_dump_json(),
-                )
-            )
     elif update.get("status") is JobStatus.ALERT:
-        row.status = JobStatus.ALERT.value
-        row.error = update.get("error") or "publish requires manual review"
+        if not is_xhs or row.status not in {
+            JobStatus.PUBLISHING.value,
+            JobStatus.PUBLISHED.value,
+        }:
+            row.status = JobStatus.ALERT.value
+            row.error = update.get("error") or "publish requires manual review"
     else:
-        row.status = JobStatus.FAILED.value
-        row.error = (
-            publish_result.error if publish_result is not None else "publish failed"
-        )
+        if not is_xhs or row.status != JobStatus.PUBLISHING.value:
+            row.status = JobStatus.FAILED.value
+            row.error = (
+                publish_result.error if publish_result is not None else "publish failed"
+            )
 
     row.state_json = _dump_state(state)
     row.updated_at = datetime.now(timezone.utc)
