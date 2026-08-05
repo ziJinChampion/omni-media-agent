@@ -223,6 +223,8 @@ def test_publish_rejects_noncanonical_explore_subdomains(monkeypatch, tmp_path) 
         "https://www.xiaohongshu.com/explore/",
         "https://www.xiaohongshu.com/explore/note-123/other",
         "https://www.xiaohongshu.com/explore/note%20123",
+        "https://www.xiaohongshu.com:444/explore/note-123",
+        "https://user@www.xiaohongshu.com/explore/note-123",
     ],
 )
 def test_publish_rejects_malformed_canonical_note_paths(monkeypatch, tmp_path, result_url) -> None:

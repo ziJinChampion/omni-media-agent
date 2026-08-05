@@ -107,7 +107,11 @@ class PlaywrightXhsPageDriver:
         note_id = parsed.path.removeprefix("/explore/")
         return (
             parsed.scheme == "https"
+            and parsed.netloc == "www.xiaohongshu.com"
             and parsed.hostname == "www.xiaohongshu.com"
+            and parsed.username is None
+            and parsed.password is None
+            and parsed.port is None
             and re.fullmatch(r"[A-Za-z0-9_-]+", note_id) is not None
         )
 
