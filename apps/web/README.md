@@ -40,4 +40,20 @@ npx shadcn@latest add accordion alert-dialog alert aspect-ratio avatar badge bre
 - 本地直连 FastAPI（默认 :8000）：`VITE_API_BASE=http://localhost:8000 npm run dev`（后端需放开 CORS），或在 `vite.config.ts` 中加 `/api` proxy。
 - 后端不可达时前端自动切换 Mock 模式（Topbar 显示 MOCK 徽章，Mock 数据由本地 tick 驱动状态机流转，便于演示）。
 
+## 小红书 MVP 联调
+
+在仓库根目录先启动后端依赖；不要把凭证填入前端环境变量：
+
+```bash
+cp .env.example .env
+docker compose up -d postgres
+.venv/bin/alembic upgrade head
+.venv/bin/playwright install chromium
+.venv/bin/uvicorn apps.api.main:app --reload
+```
+
+然后在本目录运行 `VITE_API_BASE=http://localhost:8000 npm run dev`。实际登录和
+测试发布只允许使用专用 XHS 测试账号，并按仓库根目录的
+[`docs/xhs-mvp-smoke-test.md`](../../docs/xhs-mvp-smoke-test.md) 执行。
+
 > 凭证约束：本目录不包含任何密钥；LLM / 搜索 / 发布平台密钥一律由后端从环境变量读取。

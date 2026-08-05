@@ -57,6 +57,23 @@
 
 详细设计见 [docs/architecture.md](docs/architecture.md)。
 
+## 本地 PostgreSQL 与小红书 MVP
+
+先创建本地环境文件，并设置一个安全的 `OMNI_CREDENTIAL_KEY`。以下命令启动
+开发数据库、应用迁移、安装浏览器运行时，并启动 API：
+
+```bash
+cp .env.example .env
+docker compose up -d postgres
+.venv/bin/alembic upgrade head
+.venv/bin/playwright install chromium
+.venv/bin/uvicorn apps.api.main:app --reload
+```
+
+在实际使用小红书登录或发布前，请完整阅读
+[XHS MVP 手工冒烟测试](docs/xhs-mvp-smoke-test.md)。它要求使用专用测试账号，
+并说明会话失效、幂等发布和中断后的人工处理流程。
+
 ## 代码结构
 
 ```
