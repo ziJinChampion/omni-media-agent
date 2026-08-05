@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from core.agents.graph import run_job
 from core.agents.nodes import node_publish
 from core.models.db import init_db
-from core.models.entities import ContentJobRow, ensure_publish_record
+from core.models.entities import ContentJobRow, PublishRecordRow, ensure_publish_record
 from core.models.schemas import (
     AccountConfig,
     DraftContent,
@@ -27,6 +27,7 @@ from core.models.schemas import (
     Material,
     Metrics,
     Platform,
+    PublishResult,
 )
 from core.scheduler.scheduler import load_account_configs
 
@@ -80,6 +81,30 @@ def _rehydrate_state(state: dict[str, Any]) -> dict[str, Any]:
     if isinstance(state.get("judge"), dict):
         state["judge"] = JudgeScore.model_validate(state["judge"])
     return state
+
+
+def _reconcile_xhs_state(
+    state: dict[str, Any], row: ContentJobRow, session: Session
+) -> dict[str, Any]:
+    """Use the claimant's durable result rather than a losing approval update."""
+    reconciled = dict(state)
+    reconciled["status"] = JobStatus(row.status)
+    reconciled["error"] = row.error
+    if row.status == JobStatus.PUBLISHED.value:
+        record = session.scalar(
+            select(PublishRecordRow).where(PublishRecordRow.job_id == row.id)
+        )
+        if record is not None:
+            reconciled["publish_result"] = PublishResult(
+                success=True,
+                platform_post_id=record.platform_post_id,
+                published_at=record.published_at,
+            )
+        else:
+            reconciled.pop("publish_result", None)
+    else:
+        reconciled.pop("publish_result", None)
+    return reconciled
 
 
 def _job_summary(row: ContentJobRow) -> dict[str, Any]:
@@ -217,6 +242,12 @@ def approve_job(job_id: str, session: Session = Depends(get_db)) -> dict[str, An
                 publish_result.error if publish_result is not None else "publish failed"
             )
 
+    if is_xhs and row.status in {
+        JobStatus.PUBLISHED.value,
+        JobStatus.FAILED.value,
+        JobStatus.ALERT.value,
+    }:
+        state = _reconcile_xhs_state(state, row, session)
     row.state_json = _dump_state(state)
     row.updated_at = datetime.now(timezone.utc)
     session.commit()

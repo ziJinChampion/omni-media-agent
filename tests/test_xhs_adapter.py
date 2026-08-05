@@ -15,7 +15,7 @@ from sqlalchemy.orm import sessionmaker
 from apps.api import main as api_main
 from apps.api.main import approve_job
 from core.accounts.credentials import CredentialRepository
-from core.agents import nodes
+from core.agents import graph, nodes
 from core.models import entities
 from core.models.entities import (
     AccountCredentialRow,
@@ -28,6 +28,7 @@ from core.models.schemas import (
     DraftContent,
     JobStatus,
     Platform,
+    PublishResult,
     Vertical,
 )
 from core.publishers import xhs
@@ -485,7 +486,137 @@ def test_api_loser_does_not_overwrite_winner_failed_status(
 
     assert response["status"] == JobStatus.FAILED.value
     with session_factory() as session:
-        assert session.get(ContentJobRow, "job-api-loser").status == JobStatus.FAILED.value
+        row = session.get(ContentJobRow, "job-api-loser")
+        assert row.status == JobStatus.FAILED.value
+        state_after = json.loads(row.state_json)
+        assert state_after["status"] == JobStatus.FAILED.value
+        assert state_after["error"] == "XHS rejected the post"
+
+
+def test_api_loser_state_uses_winner_published_result(
+    session_factory, monkeypatch
+) -> None:
+    """Approval state must report the winner's post rather than the loser's alert."""
+    account = AccountConfig(
+        name="xhs-a",
+        platform=Platform.XHS,
+        vertical=Vertical.CUSTOM,
+        keywords=["cats"],
+        cron="0 9 * * *",
+        human_review=True,
+    )
+    state = {
+        "job_id": "job-api-published",
+        "account": account.model_dump(mode="json"),
+        "draft": _draft().model_dump(mode="json"),
+    }
+    with session_factory() as session:
+        session.add(
+            ContentJobRow(
+                id="job-api-published",
+                account_name="xhs-a",
+                status=JobStatus.AWAITING_HUMAN.value,
+                topic="cats",
+                state_json=json.dumps(state),
+                judge_json=None,
+                error=None,
+                retry_count=0,
+            )
+        )
+        session.commit()
+
+        def losing_publish(_: dict) -> dict:
+            with session_factory() as winner_session:
+                winner = winner_session.get(ContentJobRow, "job-api-published")
+                winner.status = JobStatus.PUBLISHED.value
+                winner.error = None
+                winner_session.add(
+                    PublishRecordRow(
+                        job_id="job-api-published",
+                        platform=Platform.XHS.value,
+                        platform_post_id="winner-note",
+                        published_at=datetime.now(timezone.utc),
+                        metrics_json="{}",
+                    )
+                )
+                winner_session.commit()
+            return {"status": JobStatus.ALERT, "error": "loser unknown"}
+
+        monkeypatch.setattr(api_main, "node_publish", losing_publish)
+        response = approve_job("job-api-published", session)
+
+    assert response["status"] == JobStatus.PUBLISHED.value
+    with session_factory() as session:
+        state_after = json.loads(
+            session.get(ContentJobRow, "job-api-published").state_json
+        )
+    assert state_after["status"] == JobStatus.PUBLISHED.value
+    assert state_after["error"] is None
+    assert state_after["publish_result"]["platform_post_id"] == "winner-note"
+
+
+@pytest.mark.parametrize(
+    ("winner_status", "winner_error", "winner_post_id"),
+    [
+        (JobStatus.PUBLISHED, None, "graph-winner-note"),
+        (JobStatus.FAILED, "XHS rejected the post", None),
+    ],
+)
+def test_run_job_reconciles_loser_state_to_authoritative_xhs_outcome(
+    session_factory,
+    monkeypatch,
+    winner_status: JobStatus,
+    winner_error: str | None,
+    winner_post_id: str | None,
+) -> None:
+    """The persisted graph state must agree with the claim owner's durable outcome."""
+    account = AccountConfig(
+        name="xhs-a",
+        platform=Platform.XHS,
+        vertical=Vertical.CUSTOM,
+        keywords=["cats"],
+        cron="0 9 * * *",
+    )
+
+    class LosingPipeline:
+        def invoke(self, initial_state, config):
+            with session_factory() as winner_session:
+                winner = winner_session.get(ContentJobRow, initial_state["job_id"])
+                winner.status = winner_status.value
+                winner.error = winner_error
+                if winner_post_id is not None:
+                    winner_session.add(
+                        PublishRecordRow(
+                            job_id=initial_state["job_id"],
+                            platform=Platform.XHS.value,
+                            platform_post_id=winner_post_id,
+                            published_at=datetime.now(timezone.utc),
+                            metrics_json="{}",
+                        )
+                    )
+                winner_session.commit()
+            return {
+                **initial_state,
+                "status": JobStatus.ALERT,
+                "error": "loser unknown",
+            }
+
+    monkeypatch.setattr(graph, "get_session", session_factory)
+    monkeypatch.setattr(graph, "init_db", lambda: None)
+    monkeypatch.setattr(graph, "build_pipeline", lambda: LosingPipeline())
+
+    graph.run_job(account, "job-graph-state")
+
+    with session_factory() as session:
+        row = session.get(ContentJobRow, "job-graph-state")
+        state_after = json.loads(row.state_json)
+    assert row.status == winner_status.value
+    assert state_after["status"] == winner_status.value
+    assert state_after["error"] == winner_error
+    if winner_post_id is not None:
+        assert state_after["publish_result"]["platform_post_id"] == winner_post_id
+    else:
+        assert "publish_result" not in state_after
 
 
 def test_conflict_safe_publish_record_reloads_the_concurrent_winner(session_factory) -> None:

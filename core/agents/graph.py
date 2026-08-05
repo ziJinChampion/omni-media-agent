@@ -10,6 +10,7 @@ from typing import Any
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, StateGraph
+from sqlalchemy import select
 
 from core.agents.nodes import (
     node_collect_images,
@@ -23,8 +24,14 @@ from core.agents.nodes import (
 )
 from core.agents.state import PipelineState
 from core.models.db import get_session, init_db
-from core.models.entities import ContentJobRow, ensure_publish_record
-from core.models.schemas import AccountConfig, JobStatus, Metrics, Platform
+from core.models.entities import ContentJobRow, PublishRecordRow, ensure_publish_record
+from core.models.schemas import (
+    AccountConfig,
+    JobStatus,
+    Metrics,
+    Platform,
+    PublishResult,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +88,30 @@ def _serialize_state(state: PipelineState) -> str:
         return str(obj)
 
     return json.dumps(dict(state), ensure_ascii=False, default=default)
+
+
+def _reconcile_xhs_state(
+    state: PipelineState, row: ContentJobRow, session
+) -> PipelineState:
+    """Replace a losing worker's publish fields with the durable claimant outcome."""
+    reconciled = dict(state)
+    reconciled["status"] = JobStatus(row.status)
+    reconciled["error"] = row.error
+    if row.status == JobStatus.PUBLISHED.value:
+        record = session.scalar(
+            select(PublishRecordRow).where(PublishRecordRow.job_id == row.id)
+        )
+        if record is not None:
+            reconciled["publish_result"] = PublishResult(
+                success=True,
+                platform_post_id=record.platform_post_id,
+                published_at=record.published_at,
+            )
+        else:
+            reconciled.pop("publish_result", None)
+    else:
+        reconciled.pop("publish_result", None)
+    return reconciled
 
 
 def run_job(account: AccountConfig, job_id: str | None = None) -> PipelineState:
@@ -159,6 +190,10 @@ def run_job(account: AccountConfig, job_id: str | None = None) -> PipelineState:
             if not preserve_claimed_xhs_status:
                 row.status = status_value
                 row.error = error
+            else:
+                final_state = _reconcile_xhs_state(final_state, row, session)
+                status = final_state["status"]
+                error = final_state["error"]
             row.topic = topic
             row.state_json = _serialize_state(final_state)
             row.judge_json = (
