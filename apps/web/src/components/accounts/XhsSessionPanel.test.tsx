@@ -2,6 +2,7 @@ import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
+import { Toaster } from 'sonner';
 import { describe, expect, it } from 'vitest';
 import AccountDrawer from './AccountDrawer';
 import XhsSessionPanel from './XhsSessionPanel';
@@ -72,6 +73,46 @@ describe('XhsSessionPanel', () => {
     await userEvent.click(screen.getByRole('button', { name: '保存凭据' }));
 
     expect(await screen.findByText('n***@example.com')).toBeInTheDocument();
+  });
+
+  it('clears the password after a failed credential save', async () => {
+    server.use(
+      http.get('/api/accounts/xhs-facts/credentials', () => HttpResponse.json(credential)),
+      http.post('/api/accounts/xhs-facts/credentials', () => HttpResponse.json({ detail: 'invalid credentials' }, { status: 422 })),
+    );
+    renderWithQueryClient(
+      <>
+        <XhsSessionPanel accountName="xhs-facts" />
+        <Toaster />
+      </>,
+    );
+
+    await userEvent.type(await screen.findByLabelText('登录账号'), 'new@example.com');
+    await userEvent.type(screen.getByLabelText('密码'), 'new-password');
+    await userEvent.click(screen.getByRole('button', { name: '保存凭据' }));
+
+    expect(await screen.findByText('保存凭据失败')).toBeInTheDocument();
+    expect(screen.getByLabelText('密码')).toHaveValue('');
+  });
+
+  it('does not render server response text from a failed credential save', async () => {
+    const sentinel = 'credential-sentinel-secret';
+    server.use(
+      http.get('/api/accounts/xhs-facts/credentials', () => HttpResponse.json(credential)),
+      http.post('/api/accounts/xhs-facts/credentials', () => HttpResponse.json({ detail: sentinel }, { status: 422 })),
+    );
+    renderWithQueryClient(
+      <>
+        <XhsSessionPanel accountName="xhs-facts" />
+        <Toaster />
+      </>,
+    );
+
+    await userEvent.type(await screen.findByLabelText('登录账号'), 'new@example.com');
+    await userEvent.click(screen.getByRole('button', { name: '保存凭据' }));
+
+    expect(await screen.findByText('保存凭据失败')).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(sentinel);
   });
 
   it('keeps the last refreshed metadata when login times out', async () => {

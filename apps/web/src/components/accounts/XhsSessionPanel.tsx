@@ -62,10 +62,10 @@ export default function XhsSessionPanel({ accountName }: { accountName: string }
       { login_identifier: identifier.trim(), ...(password ? { password } : {}) },
       {
         onSuccess: () => {
-          setPassword('');
           toast.success('凭据已保存');
         },
-        onError: (error) => toast.error('保存凭据失败', { description: error.message }),
+        onError: () => toast.error('保存凭据失败'),
+        onSettled: () => setPassword(''),
       },
     );
   };
@@ -73,12 +73,11 @@ export default function XhsSessionPanel({ accountName }: { accountName: string }
   const relogin = () => {
     startLogin.mutate(undefined, {
       onSuccess: ({ login_id }) => setLoginId(login_id),
-      onError: (error) => toast.error('重新登录失败', { description: error.message }),
+      onError: () => toast.error('重新登录失败，请稍后重试'),
     });
   };
 
   const credential = credentials.data;
-  const loginError = login.data?.error;
 
   return (
     <section aria-labelledby="xhs-session-title" className="rounded-[12px] border border-border-subtle bg-glass p-4">
@@ -153,7 +152,7 @@ export default function XhsSessionPanel({ accountName }: { accountName: string }
 
       <p className="mt-3 text-[11px] leading-relaxed text-text-muted">登录窗口将打开，请在浏览器内完成二维码、短信或验证码验证。</p>
       {loginStatus && <p className="mt-2 text-[12px] text-text-primary">{LOGIN_LABELS[loginStatus]}</p>}
-      {loginError && <p className="mt-1 text-[11px] text-status-failed">{loginError}</p>}
+      {login.isError && <p className="mt-1 text-[11px] text-status-failed">登录状态获取失败，请稍后重试。</p>}
     </section>
   );
 }
