@@ -58,7 +58,7 @@ class PublishRecordRow(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     job_id: Mapped[str] = mapped_column(
-        ForeignKey("content_jobs.id"), nullable=False, index=True
+        ForeignKey("content_jobs.id"), nullable=False, unique=True, index=True
     )
     platform: Mapped[str] = mapped_column(String(32), nullable=False)
     platform_post_id: Mapped[str] = mapped_column(String(128), nullable=False)

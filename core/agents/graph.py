@@ -10,6 +10,7 @@ from typing import Any
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, StateGraph
+from sqlalchemy import select
 
 from core.agents.nodes import (
     node_collect_images,
@@ -125,11 +126,11 @@ def run_job(account: AccountConfig, job_id: str | None = None) -> PipelineState:
             initial_state,
             config={"configurable": {"thread_id": job_id}},
         )
-    except Exception as exc:
-        logger.exception("run_job %s failed", job_id)
+    except Exception:
+        logger.error("run_job %s failed", job_id)
         final_state = dict(initial_state)
         final_state["status"] = JobStatus.FAILED
-        final_state["error"] = f"{type(exc).__name__}: {exc}"
+        final_state["error"] = "pipeline failed"
 
     status = final_state.get("status", JobStatus.FAILED)
     topic = final_state.get("topic", "")
@@ -150,21 +151,25 @@ def run_job(account: AccountConfig, job_id: str | None = None) -> PipelineState:
 
         if status == JobStatus.PUBLISHED:
             publish_result = final_state.get("publish_result")
-            session.add(
-                PublishRecordRow(
-                    job_id=job_id,
-                    platform=account.platform.value,
-                    platform_post_id=(
-                        publish_result.platform_post_id if publish_result else None
-                    ),
-                    published_at=(
-                        publish_result.published_at
-                        if publish_result and publish_result.published_at
-                        else datetime.now(timezone.utc)
-                    ),
-                    metrics_json="{}",
-                )
+            existing_record = session.scalar(
+                select(PublishRecordRow).where(PublishRecordRow.job_id == job_id)
             )
+            if existing_record is None:
+                session.add(
+                    PublishRecordRow(
+                        job_id=job_id,
+                        platform=account.platform.value,
+                        platform_post_id=(
+                            publish_result.platform_post_id if publish_result else None
+                        ),
+                        published_at=(
+                            publish_result.published_at
+                            if publish_result and publish_result.published_at
+                            else datetime.now(timezone.utc)
+                        ),
+                        metrics_json="{}",
+                    )
+                )
         session.commit()
 
     logger.info("run_job %s finished with status=%s", job_id, status)

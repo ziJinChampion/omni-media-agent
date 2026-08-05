@@ -35,13 +35,21 @@ class PublisherAdapter(Protocol):
 
 # 注册表缓存：同一平台返回同一实例（保证 MockAdapter 的内存幂等字典
 # 在进程内持续有效）。
-_registry: dict[Platform, PublisherAdapter] = {}
+_registry: dict[Platform | tuple[Platform, str], PublisherAdapter] = {}
 
 
-def get_adapter(platform: Platform) -> PublisherAdapter:
+def get_adapter(
+    platform: Platform, account_name: str | None = None
+) -> PublisherAdapter:
     """按平台返回对应适配器实例（mock→MockAdapter；xhs/douyin→占位实现）。"""
-    if platform in _registry:
-        return _registry[platform]
+    key: Platform | tuple[Platform, str] = platform
+    if platform is Platform.XHS:
+        if not account_name:
+            raise ValueError("XHS adapter requires an account name")
+        key = (platform, account_name)
+
+    if key in _registry:
+        return _registry[key]
 
     if platform is Platform.MOCK:
         from core.publishers.mock import MockAdapter
@@ -50,7 +58,7 @@ def get_adapter(platform: Platform) -> PublisherAdapter:
     elif platform is Platform.XHS:
         from core.publishers.xhs import XhsAdapter
 
-        adapter = XhsAdapter()
+        adapter = XhsAdapter(account_name)
     elif platform is Platform.DOUYIN:
         from core.publishers.douyin import DouyinAdapter
 
@@ -58,5 +66,5 @@ def get_adapter(platform: Platform) -> PublisherAdapter:
     else:  # pragma: no cover - 防御未知平台
         raise ValueError(f"no publisher adapter registered for platform: {platform!r}")
 
-    _registry[platform] = adapter
+    _registry[key] = adapter
     return adapter

@@ -172,12 +172,12 @@ def approve_job(job_id: str, session: Session = Depends(get_db)) -> dict[str, An
     state.setdefault("job_id", row.id)
     try:
         update = node_publish(state)  # equivalent of the publish pipeline node
-    except Exception as exc:  # state 不完整或平台 adapter 未实现（xhs/douyin）
+    except Exception:  # state 不完整或平台 adapter 未实现（xhs/douyin）
         row.status = JobStatus.FAILED.value
-        row.error = f"publish exception: {exc}"
+        row.error = "publish failed"
         row.updated_at = datetime.now(timezone.utc)
         session.commit()
-        raise HTTPException(status_code=422, detail=row.error) from exc
+        raise HTTPException(status_code=422, detail=row.error) from None
     state.update(update)
 
     publish_result = update.get("publish_result")
@@ -187,15 +187,22 @@ def approve_job(job_id: str, session: Session = Depends(get_db)) -> dict[str, An
         account = state.get("account")
         platform = account.platform if account is not None else None
         platform_value = platform.value if isinstance(platform, Enum) else platform
-        session.add(
-            PublishRecordRow(
-                job_id=row.id,
-                platform=platform_value,
-                platform_post_id=publish_result.platform_post_id,
-                published_at=publish_result.published_at or datetime.now(timezone.utc),
-                metrics_json=Metrics().model_dump_json(),
-            )
+        existing_record = session.scalar(
+            select(PublishRecordRow).where(PublishRecordRow.job_id == row.id)
         )
+        if existing_record is None:
+            session.add(
+                PublishRecordRow(
+                    job_id=row.id,
+                    platform=platform_value,
+                    platform_post_id=publish_result.platform_post_id,
+                    published_at=publish_result.published_at or datetime.now(timezone.utc),
+                    metrics_json=Metrics().model_dump_json(),
+                )
+            )
+    elif update.get("status") is JobStatus.ALERT:
+        row.status = JobStatus.ALERT.value
+        row.error = update.get("error") or "publish requires manual review"
     else:
         row.status = JobStatus.FAILED.value
         row.error = (

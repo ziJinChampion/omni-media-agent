@@ -69,7 +69,8 @@ def test_run_job_human_review_pauses() -> None:
 
 
 def test_mock_publish_idempotent() -> None:
-    adapter = get_adapter(Platform.MOCK)
+    adapter = get_adapter(Platform.MOCK, "animal-facts")
+    assert adapter is get_adapter(Platform.MOCK, "geo-facts")
     draft = DraftContent(title="t", body="b", tags=["x"], image_urls=[])
     first = adapter.publish(draft, "job-idem-1")
     second = adapter.publish(draft, "job-idem-1")

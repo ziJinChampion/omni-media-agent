@@ -23,6 +23,7 @@ from core.models.schemas import (
     MaterialKind,
 )
 from core.publishers.base import get_adapter
+from core.publishers.xhs_errors import XhsPublishError, XhsPublishUnknownError
 
 logger = logging.getLogger(__name__)
 
@@ -219,12 +220,17 @@ def node_revise(state: PipelineState) -> dict:
 
 
 def node_publish(state: PipelineState) -> dict:
-    """发布：get_adapter(account.platform).publish(draft, job_id)。"""
+    """发布：XHS 的未知结果进入人工告警，其他安全错误标记失败。"""
     account = state["account"]
     draft = state["draft"]
     job_id = state["job_id"]
-    adapter = get_adapter(account.platform)
-    result = adapter.publish(draft, job_id)
+    adapter = get_adapter(account.platform, account.name)
+    try:
+        result = adapter.publish(draft, job_id)
+    except XhsPublishUnknownError as exc:
+        return {"status": JobStatus.ALERT, "error": exc.safe_message}
+    except XhsPublishError as exc:
+        return {"status": JobStatus.FAILED, "error": exc.safe_message}
     logger.info("publish: success=%s post_id=%s", result.success, result.platform_post_id)
     if result.success:
         return {
