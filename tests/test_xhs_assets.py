@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+import socket
 
 import httpx
 import pytest
@@ -16,6 +17,24 @@ from core.publishers.xhs_errors import XhsAssetDownloadError, XhsDraftValidation
 
 
 JPEG = b"\xff\xd8\xff\xe0jpeg-data"
+
+
+@pytest.fixture(autouse=True)
+def public_dns(monkeypatch):
+    """Keep asset tests deterministic while the downloader validates DNS."""
+
+    def resolve(host: str, port: int, *_: object, **__: object):
+        return [
+            (
+                socket.AF_INET,
+                socket.SOCK_STREAM,
+                socket.IPPROTO_TCP,
+                "",
+                ("93.184.216.34", port),
+            )
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
 
 
 class FakeResponse:
@@ -89,6 +108,46 @@ def test_download_images_rejects_loopback_http_without_explicit_opt_in(tmp_path)
         )
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        "https://127.0.0.1/a.jpg",
+        "https://10.0.0.8/a.jpg",
+        "https://[::1]/a.jpg",
+    ],
+    ids=("loopback", "rfc1918", "ipv6_loopback"),
+)
+def test_download_images_rejects_private_https_literals(tmp_path, source) -> None:
+    """HTTPS must not make loopback or private destinations safe to fetch."""
+    with pytest.raises(XhsDraftValidationError):
+        download_images([source], tmp_path, FakeClient([FakeResponse()]))
+
+
+def test_download_images_rejects_hostname_resolving_to_private_address(
+    monkeypatch, tmp_path
+) -> None:
+    """A public-looking hostname cannot hide an RFC1918 address behind DNS."""
+
+    def private_dns(host: str, port: int, *_: object, **__: object):
+        assert host == "images.example"
+        return [
+            (
+                socket.AF_INET,
+                socket.SOCK_STREAM,
+                socket.IPPROTO_TCP,
+                "",
+                ("10.0.0.8", port),
+            )
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", private_dns)
+
+    with pytest.raises(XhsDraftValidationError):
+        download_images(
+            ["https://images.example/a.jpg"], tmp_path, FakeClient([FakeResponse()])
+        )
+
+
 def test_download_images_accepts_opted_in_loopback_jpeg(tmp_path) -> None:
     """Tests can explicitly opt into loopback HTTP without weakening production."""
     paths = download_images(
@@ -146,7 +205,7 @@ def test_download_images_rejects_total_over_one_hundred_mebibytes(tmp_path) -> N
 def test_download_images_configures_owned_client_with_thirty_second_timeout(
     monkeypatch, tmp_path
 ) -> None:
-    """Default transport has bounded time and leaves redirects to policy checks."""
+    """Default transport disables proxy DNS and pins each validated hostname."""
     captured: dict[str, object] = {}
 
     class OwnedClient(FakeClient):
@@ -164,7 +223,12 @@ def test_download_images_configures_owned_client_with_thirty_second_timeout(
 
     download_images(["https://images.example/a.jpg"], tmp_path)
 
-    assert captured == {"timeout": 30, "follow_redirects": False}
+    from core.publishers.xhs_assets import _PinnedHTTPTransport
+
+    assert captured["timeout"] == 30
+    assert captured["follow_redirects"] is False
+    assert captured["trust_env"] is False
+    assert isinstance(captured["transport"], _PinnedHTTPTransport)
 
 
 def test_download_images_rejects_http_private_redirect_before_second_request(tmp_path) -> None:
@@ -194,6 +258,64 @@ def test_download_images_validates_each_redirect_and_follows_https_hops(tmp_path
     assert client.urls == ["https://images.example/a.jpg", "https://cdn.example/a.jpg"]
     assert client.follow_redirects == [False, False]
     assert paths[0].read_bytes() == JPEG
+
+
+def test_download_images_rejects_redirect_hostname_resolving_to_private_address(
+    monkeypatch, tmp_path
+) -> None:
+    """Every redirect hop needs a fresh public-address DNS validation."""
+
+    def dns_with_private_redirect(host: str, port: int, *_: object, **__: object):
+        address = "93.184.216.34" if host == "images.example" else "192.168.1.5"
+        return [
+            (
+                socket.AF_INET,
+                socket.SOCK_STREAM,
+                socket.IPPROTO_TCP,
+                "",
+                (address, port),
+            )
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", dns_with_private_redirect)
+    client = FakeClient(
+        [
+            FakeResponse(status_code=302, location="https://private.example/a.jpg"),
+            FakeResponse(),
+        ]
+    )
+
+    with pytest.raises(XhsDraftValidationError):
+        download_images(["https://images.example/a.jpg"], tmp_path, client)
+
+    assert client.urls == ["https://images.example/a.jpg"]
+
+
+def test_pinned_backend_connects_to_the_validated_address_without_new_dns_lookup(
+    monkeypatch,
+) -> None:
+    """A rebinding DNS answer cannot change the address used by the TCP connection."""
+    from core.publishers.xhs_assets import _PinnedNetworkBackend
+
+    sentinel = object()
+
+    class RecordingBackend:
+        def __init__(self) -> None:
+            self.destinations: list[tuple[str, int]] = []
+
+        def connect_tcp(self, host: str, port: int, **_: object):
+            self.destinations.append((host, port))
+            return sentinel
+
+    def rebinding_dns(*_: object, **__: object):
+        raise AssertionError("connection must use the already-pinned address")
+
+    monkeypatch.setattr(socket, "getaddrinfo", rebinding_dns)
+    delegate = RecordingBackend()
+    backend = _PinnedNetworkBackend({"images.example": ("93.184.216.34",)}, delegate)
+
+    assert backend.connect_tcp("images.example", 443) is sentinel
+    assert delegate.destinations == [("93.184.216.34", 443)]
 
 
 def test_download_images_rejects_loopback_redirect_without_explicit_opt_in(tmp_path) -> None:

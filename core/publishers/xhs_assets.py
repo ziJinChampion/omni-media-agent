@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import ipaddress
+import socket
+import ssl
+from collections.abc import Iterable
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
+import httpcore
 import httpx
 
 from core.publishers.xhs_errors import (
@@ -29,6 +33,78 @@ _CONTENT_TYPE_SUFFIXES = {
 }
 
 
+class _PinnedNetworkBackend:
+    """Connect hostname requests only to addresses validated for this download."""
+
+    def __init__(
+        self,
+        pins: dict[str, tuple[str, ...]],
+        delegate: object | None = None,
+    ) -> None:
+        self._pins = pins
+        self._delegate = delegate or httpcore.SyncBackend()
+        self._next_address: dict[str, int] = {}
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[tuple[object, ...]] | None = None,
+    ) -> object:
+        hostname = _host_key(host)
+        addresses = self._pins.get(hostname)
+        if not addresses:
+            raise httpcore.ConnectError("unvalidated image host")
+
+        start = self._next_address.get(hostname, 0)
+        last_error: Exception | None = None
+        for offset in range(len(addresses)):
+            address = addresses[(start + offset) % len(addresses)]
+            try:
+                stream = self._delegate.connect_tcp(
+                    address,
+                    port,
+                    timeout=timeout,
+                    local_address=local_address,
+                    socket_options=socket_options,
+                )
+            except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
+                last_error = exc
+                continue
+            self._next_address[hostname] = (start + offset + 1) % len(addresses)
+            return stream
+        if last_error is not None:
+            raise last_error
+        raise httpcore.ConnectError("no validated image address")
+
+    def connect_unix_socket(
+        self,
+        path: str,
+        timeout: float | None = None,
+        socket_options: Iterable[tuple[object, ...]] | None = None,
+    ) -> object:
+        return self._delegate.connect_unix_socket(
+            path, timeout=timeout, socket_options=socket_options
+        )
+
+    def sleep(self, seconds: float) -> None:
+        self._delegate.sleep(seconds)
+
+
+class _PinnedHTTPTransport(httpx.HTTPTransport):
+    """HTTPX transport that preserves TLS hostname validation while pinning TCP."""
+
+    def __init__(self, pins: dict[str, tuple[str, ...]]) -> None:
+        super().__init__(trust_env=False)
+        self._pool.close()
+        self._pool = httpcore.ConnectionPool(
+            ssl_context=ssl.create_default_context(),
+            network_backend=_PinnedNetworkBackend(pins),
+        )
+
+
 def download_images(
     urls: list[str],
     target: Path,
@@ -38,14 +114,28 @@ def download_images(
 ) -> list[Path]:
     """Download 1–9 validated images without leaking remote URLs in errors."""
     _validate_urls(urls, allow_http_loopback=allow_http_loopback)
+    pins: dict[str, tuple[str, ...]] = {}
 
     if client is None:
-        with httpx.Client(timeout=30, follow_redirects=False) as owned_client:
+        with httpx.Client(
+            timeout=30,
+            follow_redirects=False,
+            transport=_PinnedHTTPTransport(pins),
+            trust_env=False,
+        ) as owned_client:
             return _download_images(
-                urls, target, owned_client, allow_http_loopback=allow_http_loopback
+                urls,
+                target,
+                owned_client,
+                pins,
+                allow_http_loopback=allow_http_loopback,
             )
     return _download_images(
-        urls, target, client, allow_http_loopback=allow_http_loopback
+        urls,
+        target,
+        client,
+        pins,
+        allow_http_loopback=allow_http_loopback,
     )
 
 
@@ -53,6 +143,7 @@ def _download_images(
     urls: list[str],
     target: Path,
     client: httpx.Client,
+    pins: dict[str, tuple[str, ...]],
     *,
     allow_http_loopback: bool,
 ) -> list[Path]:
@@ -68,6 +159,7 @@ def _download_images(
                 target,
                 client,
                 total_bytes,
+                pins,
                 allow_http_loopback=allow_http_loopback,
             )
             partial = None
@@ -88,6 +180,7 @@ def _download_one_image(
     target: Path,
     client: httpx.Client,
     total_bytes: int,
+    pins: dict[str, tuple[str, ...]],
     *,
     allow_http_loopback: bool,
 ) -> tuple[Path, int, Path | None]:
@@ -95,10 +188,9 @@ def _download_one_image(
     partial: Path | None = None
     try:
         for redirect_count in range(MAX_REDIRECTS + 1):
-            if not _is_allowed_url(
-                current_url, allow_http_loopback=allow_http_loopback
-            ):
-                raise XhsDraftValidationError()
+            _resolve_and_pin_url(
+                current_url, pins, allow_http_loopback=allow_http_loopback
+            )
             with client.stream("GET", current_url, follow_redirects=False) as response:
                 if response.status_code in _REDIRECT_STATUS_CODES:
                     if redirect_count == MAX_REDIRECTS:
@@ -149,24 +241,89 @@ def _validate_urls(urls: list[str], *, allow_http_loopback: bool) -> None:
 
 def _is_allowed_url(url: str, *, allow_http_loopback: bool) -> bool:
     parsed = urlparse(url)
-    if parsed.scheme == "https" and parsed.hostname is not None:
-        return True
-    return (
-        allow_http_loopback
-        and parsed.scheme == "http"
-        and _is_loopback_host(parsed.hostname)
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    hostname = parsed.hostname
+    if not hostname or parsed.username is not None or parsed.password is not None:
+        return False
+    if parsed.scheme == "https":
+        return port is None or port > 0
+    return allow_http_loopback and parsed.scheme == "http" and _is_loopback_literal(
+        hostname
     )
 
 
-def _is_loopback_host(hostname: str | None) -> bool:
+def _resolve_and_pin_url(
+    url: str,
+    pins: dict[str, tuple[str, ...]],
+    *,
+    allow_http_loopback: bool,
+) -> None:
+    if not _is_allowed_url(url, allow_http_loopback=allow_http_loopback):
+        raise XhsDraftValidationError()
+
+    parsed = urlparse(url)
+    hostname = parsed.hostname
     if hostname is None:
-        return False
-    if hostname.lower() == "localhost":
-        return True
+        raise XhsDraftValidationError()
+    key = _host_key(hostname)
+    if key in pins:
+        return
+
+    literal = _literal_address(hostname)
+    if literal is not None:
+        if parsed.scheme == "http" and allow_http_loopback and literal.is_loopback:
+            pins[key] = (str(literal),)
+            return
+        if not _is_public_address(literal):
+            raise XhsDraftValidationError()
+        pins[key] = (str(literal),)
+        return
+
+    if parsed.scheme != "https":
+        raise XhsDraftValidationError()
+    addresses = _resolve_host(hostname, parsed.port or 443)
+    if not addresses or any(not _is_public_address(address) for address in addresses):
+        raise XhsDraftValidationError()
+    pins[key] = tuple(str(address) for address in addresses)
+
+
+def _resolve_host(hostname: str, port: int) -> tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, ...]:
     try:
-        return ipaddress.ip_address(hostname).is_loopback
+        records = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except OSError:
+        raise XhsDraftValidationError() from None
+
+    addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+    for _, _, _, _, sockaddr in records:
+        address = _literal_address(sockaddr[0])
+        if address is None:
+            raise XhsDraftValidationError()
+        if address not in addresses:
+            addresses.append(address)
+    return tuple(addresses)
+
+
+def _host_key(hostname: str) -> str:
+    return hostname.rstrip(".").lower()
+
+
+def _literal_address(hostname: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(hostname)
     except ValueError:
-        return False
+        return None
+
+
+def _is_public_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return address.is_global and not address.is_private
+
+
+def _is_loopback_literal(hostname: str | None) -> bool:
+    address = _literal_address(hostname) if hostname is not None else None
+    return address is not None and address.is_loopback
 
 
 def _suffix_for_content_type(content_type: str | None) -> str:
