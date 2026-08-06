@@ -25,4 +25,5 @@ Task 7: minor (deferred): full frontend lint still reports 9 pre-existing diagno
 Task 7: complete (commits 8262d59..7b0e110, review clean)
 Task 8: fix round 1/5 (3 addressed, 0 open — isolated PostgreSQL migration schema, exact expired-session SQL, and interrupted-publication runbook fixed; commits 4bc56ac..07b9b4e)
 Task 8: complete (commits 7b0e110..07b9b4e, review clean)
-Task 8: fix round 2/5 (in progress — controlled post-submit unknown-result regression verified; documentation checks and commit pending)
+Task 8: fix round 2/5 (complete — controlled post-submit unknown-result regression and documentation committed in d4b55c3)
+Task 8: fix round 3/5 (complete — regression now exercises a `PENDING` job through one `node_publish()` attempt; mutation RED/GREEN, backend suite, and runbook checks verified)

@@ -379,7 +379,7 @@ def test_expired_session_marks_credential_expired(
 def test_unknown_outcome_is_not_persisted_as_success_and_alerts_pipeline(
     session_factory, seeded_credentials, downloaded_images, monkeypatch
 ) -> None:
-    """An ambiguous post-submit state cannot become success or an automatic retry."""
+    """One pipeline attempt must surface a post-submit unknown result safely."""
     _seed_job(session_factory, "job-5")
     driver = PostSubmitUnknownPageDriver()
     adapter = XhsAdapter(
@@ -387,13 +387,6 @@ def test_unknown_outcome_is_not_persisted_as_success_and_alerts_pipeline(
         session_factory,
         driver,
     )
-
-    with pytest.raises(XhsPublishUnknownError):
-        adapter.publish(_draft(), "job-5")
-    assert driver.submit_attempted is True
-    assert _publish_records(session_factory, "job-5") == []
-    with session_factory() as session:
-        assert session.get(ContentJobRow, "job-5").status == JobStatus.ALERT.value
 
     account = AccountConfig(
         name="xhs-a",
@@ -405,6 +398,10 @@ def test_unknown_outcome_is_not_persisted_as_success_and_alerts_pipeline(
     monkeypatch.setattr(nodes, "get_adapter", lambda platform, account_name: adapter)
     update = nodes.node_publish({"account": account, "draft": _draft(), "job_id": "job-5"})
 
+    assert driver.submit_attempted is True
+    assert _publish_records(session_factory, "job-5") == []
+    with session_factory() as session:
+        assert session.get(ContentJobRow, "job-5").status == JobStatus.ALERT.value
     assert update["status"] is JobStatus.ALERT
     assert update["error"] == "XHS publish result is unknown; check the creator console"
     assert "simulated post-submit result" not in update["error"]

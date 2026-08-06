@@ -94,19 +94,18 @@ state。
 7. **模拟失效状态。** 仅按第 4 步的窄范围事务更新本地专用测试账号，然后尝试发布另一个
    专用测试 job。确认不创建平台笔记，job 进入失败/需人工处理状态，且前端提示重新登录；
    完成后重新走第 4 步的有头登录恢复会话。
-8. **验证提交后的未知结果（不执行真实平台提交）。** 保持发布代码、API、浏览器和网络
-   持续运行；其中任一组件的进程或连接中断都会绕过 `XhsAdapter.publish()` 对
-   `XhsPublishUnknownError` 的处理，不能验证 `ALERT` 持久化。改为在仓库根目录运行以下
-   受控故障注入回归测试：
+8. **验证提交后的未知结果（不执行真实平台提交）。** 无需启动浏览器、API 或发布
+   worker，也无需中断任何浏览器、进程或网络。改为在仓库根目录运行以下受控故障注入
+   回归测试：
 
    ```bash
    .venv/bin/python -m pytest \
      tests/test_xhs_adapter.py::test_unknown_outcome_is_not_persisted_as_success_and_alerts_pipeline -v
    ```
 
-   该测试的假 page driver 模拟“提交已尝试但结果未知”，并让
-   `XhsAdapter.publish()` 与 pipeline 继续运行；它断言没有 `publish_records` 成功记录，
-   job 持久化为 `ALERT`，且返回给人工处理的错误信息不含内部细节。它不启动浏览器、不访问
+   该测试从 `PENDING` job 开始，调用一次 `node_publish()`；假 page driver 模拟“提交已
+   尝试但结果未知”。它断言该 driver 确实被调用、没有 `publish_records` 成功记录、job
+   持久化为 `ALERT`，且返回给人工处理的错误信息不含内部细节。它不启动浏览器、不访问
    小红书、也不创建真实笔记。真实平台提交后的未知状态只能按人工对账流程处理：禁止自动
    重试或再次提交同一 `job_id`，并记录证据后交由人工核对。
 

@@ -104,3 +104,25 @@ real PostgreSQL red/green cycle because the local Docker daemon is unavailable.
 | `.venv/bin/python -m pytest tests/test_xhs_adapter.py tests/test_xhs_page.py -v` | passed: 35 passed |
 | `.venv/bin/python -m pytest -q` | passed: 99 passed, 1 skipped; 1 existing Starlette/httpx deprecation warning |
 | Runbook-focused `rg` and `git diff --check` | passed: controlled fault command and safety constraints are present; no whitespace errors |
+
+## Fix Round 3
+
+- Corrected the controlled-fault regression so it starts with a `PENDING` job
+  and invokes `node_publish()` exactly once. The injected adapter/page-driver
+  path now owns the claim, attempts the simulated post-submit action, persists
+  `ALERT`, and returns the safe error in that same pipeline attempt.
+- This replaces the previous test arrangement, which called `adapter.publish()`
+  before `node_publish()`. That pre-persisted `ALERT`, so the later pipeline
+  call could not claim the job and did not prove the page driver or controlled
+  post-submit fault flowed through `node_publish()`.
+- Clarified the runbook: the regression starts no browser, API, or worker, and
+  requires no process, browser, or network interruption.
+
+### Fix-round evidence
+
+| Check | Result |
+| --- | --- |
+| Mutation check: temporarily bypass `node_publish()` adapter call | expected RED: focused test failed because `driver.submit_attempted` was `False`; production code restored immediately |
+| `.venv/bin/python -m pytest tests/test_xhs_adapter.py::test_unknown_outcome_is_not_persisted_as_success_and_alerts_pipeline -v` | GREEN: 1 passed |
+| `.venv/bin/python -m pytest -q` | 99 passed, 1 skipped, 1 existing Starlette/httpx deprecation warning |
+| Runbook-focused `rg` and `git diff --check` | passed: confirms no browser/API/worker start, no interruption, one `node_publish()` call from `PENDING`, and no whitespace errors |
