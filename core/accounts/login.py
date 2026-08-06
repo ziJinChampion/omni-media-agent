@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -19,6 +19,7 @@ from core.security.credentials import CredentialCipher
 
 _ACTIVE_STATUSES = (LoginStatus.PENDING.value, LoginStatus.WAITING_FOR_USER.value)
 _LOGIN_TIMEOUT_SECONDS = 300
+_LOGIN_TIMEOUT_ERROR = "interactive login timed out"
 
 
 class LoginAlreadyRunningError(RuntimeError):
@@ -48,6 +49,17 @@ class InteractiveLoginService:
         """Persist a pending login and execute it without sharing DB sessions."""
         session = self._session_factory()
         try:
+            now = datetime.now(timezone.utc)
+            stale = session.scalar(
+                select(InteractiveLoginRow.id).where(
+                    InteractiveLoginRow.account_name == account_name,
+                    InteractiveLoginRow.status.in_(_ACTIVE_STATUSES),
+                    InteractiveLoginRow.updated_at
+                    < now - timedelta(seconds=_LOGIN_TIMEOUT_SECONDS),
+                )
+            )
+            if stale is not None:
+                self._expire_stale_active_logins(session, account_name, now)
             active = session.scalar(
                 select(InteractiveLoginRow.id).where(
                     InteractiveLoginRow.account_name == account_name,
@@ -95,7 +107,17 @@ class InteractiveLoginService:
         """Run a browser login, always using sessions owned by this operation."""
         session = self._session_factory()
         try:
-            row = session.get(InteractiveLoginRow, login_id)
+            row = session.scalar(
+                select(InteractiveLoginRow)
+                .where(
+                    InteractiveLoginRow.id == login_id,
+                    InteractiveLoginRow.status == LoginStatus.PENDING.value,
+                    InteractiveLoginRow.updated_at
+                    >= datetime.now(timezone.utc)
+                    - timedelta(seconds=_LOGIN_TIMEOUT_SECONDS),
+                )
+                .with_for_update()
+            )
             if row is None:
                 return
             row.status = LoginStatus.WAITING_FOR_USER.value
@@ -116,7 +138,7 @@ class InteractiveLoginService:
         try:
             state = self._driver_factory().run(login_identifier, _LOGIN_TIMEOUT_SECONDS)
         except TimeoutError:
-            self._finish(login_id, LoginStatus.TIMED_OUT, "interactive login timed out")
+            self._finish(login_id, LoginStatus.TIMED_OUT, _LOGIN_TIMEOUT_ERROR)
             return
         except Exception:
             self._finish(login_id, LoginStatus.FAILED, "interactive login failed")
@@ -124,7 +146,17 @@ class InteractiveLoginService:
 
         session = self._session_factory()
         try:
-            row = session.get(InteractiveLoginRow, login_id)
+            row = session.scalar(
+                select(InteractiveLoginRow)
+                .where(
+                    InteractiveLoginRow.id == login_id,
+                    InteractiveLoginRow.status.in_(_ACTIVE_STATUSES),
+                    InteractiveLoginRow.updated_at
+                    >= datetime.now(timezone.utc)
+                    - timedelta(seconds=_LOGIN_TIMEOUT_SECONDS),
+                )
+                .with_for_update()
+            )
             if row is None:
                 return
             CredentialRepository(session, self._cipher).update_session(
@@ -144,7 +176,14 @@ class InteractiveLoginService:
         """Persist a sanitized terminal result in a service-owned session."""
         session = self._session_factory()
         try:
-            row = session.get(InteractiveLoginRow, login_id)
+            row = session.scalar(
+                select(InteractiveLoginRow)
+                .where(
+                    InteractiveLoginRow.id == login_id,
+                    InteractiveLoginRow.status.in_(_ACTIVE_STATUSES),
+                )
+                .with_for_update()
+            )
             if row is None:
                 return
             row.status = status.value
@@ -153,6 +192,27 @@ class InteractiveLoginService:
             session.commit()
         finally:
             session.close()
+
+    @staticmethod
+    def _expire_stale_active_logins(
+        session: Session, account_name: str, now: datetime
+    ) -> None:
+        """Atomically release a crash-abandoned browser-login slot."""
+        session.execute(
+            update(InteractiveLoginRow)
+            .where(
+                InteractiveLoginRow.account_name == account_name,
+                InteractiveLoginRow.status.in_(_ACTIVE_STATUSES),
+                InteractiveLoginRow.updated_at
+                < now - timedelta(seconds=_LOGIN_TIMEOUT_SECONDS),
+            )
+            .values(
+                status=LoginStatus.TIMED_OUT.value,
+                error=_LOGIN_TIMEOUT_ERROR,
+                finished_at=now,
+                updated_at=now,
+            )
+        )
 
     @staticmethod
     def _to_public(row: InteractiveLoginRow) -> InteractiveLoginPublic:

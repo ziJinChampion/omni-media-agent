@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import create_engine
@@ -341,6 +343,47 @@ def test_start_rejects_an_existing_active_login(
 
     with pytest.raises(LoginAlreadyRunningError):
         service.start("xhs-facts")
+
+
+@pytest.mark.parametrize(
+    "status",
+    (LoginStatus.PENDING, LoginStatus.WAITING_FOR_USER),
+)
+def test_restart_reclaims_a_stale_active_login_before_starting_a_new_one(
+    session_factory, cipher, credential_account, status
+):
+    """A crash-abandoned login older than its 300-second window cannot block re-login."""
+    stale_at = datetime.now(timezone.utc) - timedelta(seconds=301)
+    session = session_factory()
+    stale = InteractiveLoginRow(
+        account_name="xhs-facts",
+        status=status.value,
+        created_at=stale_at,
+        updated_at=stale_at,
+    )
+    session.add(stale)
+    session.commit()
+    stale_id = stale.id
+    session.close()
+
+    restarted_service = InteractiveLoginService(
+        session_factory, cipher, lambda: SuccessfulLoginDriver(), run_async=False
+    )
+
+    new_login_id = restarted_service.start("xhs-facts")
+
+    session = session_factory()
+    try:
+        abandoned = session.get(InteractiveLoginRow, stale_id)
+        replacement = session.get(InteractiveLoginRow, new_login_id)
+        assert abandoned is not None
+        assert abandoned.status == LoginStatus.TIMED_OUT.value
+        assert abandoned.error == "interactive login timed out"
+        assert abandoned.finished_at is not None
+        assert replacement is not None
+        assert replacement.status == LoginStatus.SUCCEEDED.value
+    finally:
+        session.close()
 
 
 def test_active_login_constraint_rejects_competing_sessions(session_factory) -> None:
