@@ -80,3 +80,27 @@ real PostgreSQL red/green cycle because the local Docker daemon is unavailable.
 | `cd apps/web && npm run lint` | 9 pre-existing errors in `use-mobile.ts`, `Dashboard.tsx`, and `Review.tsx`; unchanged in this documentation/test fix |
 | `cd apps/web && npm run build` | passed; existing >500 kB chunk advisory remains |
 | Requirement-focused `rg` over both READMEs, smoke runbook, and migration test | passed; confirmed dedicated test DB, scoped SQL, interruption/ALERT, and schema guard terms |
+
+## Fix Round 2
+
+- Replaced the unsafe instruction to terminate a separate publishing process
+  after platform submission. Terminating that process prevents
+  `XhsAdapter.publish()` from catching `XhsPublishUnknownError` and persisting
+  the durable `ALERT` state, so it can leave a job at `PUBLISHING` instead.
+- The runbook now directs operators/developers to the repository's controlled
+  adapter regression test. Its fake page driver marks the simulated submit as
+  attempted and raises `XhsPublishUnknownError`; the adapter and pipeline stay
+  alive to persist `ALERT`, avoid a publish record, and return only the safe
+  manual-reconciliation message. This test performs no real XHS login,
+  browser launch, network request, or platform publication.
+- The manual smoke remains unperformed because no explicit dedicated XHS test
+  account credentials were supplied.
+
+### Fix-round evidence
+
+| Check | Result |
+| --- | --- |
+| `.venv/bin/python -m pytest tests/test_xhs_adapter.py::test_unknown_outcome_is_not_persisted_as_success_and_alerts_pipeline -v` | passed: 1 passed; controlled post-submit unknown fault persisted `ALERT` without a publish record |
+| `.venv/bin/python -m pytest tests/test_xhs_adapter.py tests/test_xhs_page.py -v` | passed: 35 passed |
+| `.venv/bin/python -m pytest -q` | passed: 99 passed, 1 skipped; 1 existing Starlette/httpx deprecation warning |
+| Runbook-focused `rg` and `git diff --check` | passed: controlled fault command and safety constraints are present; no whitespace errors |

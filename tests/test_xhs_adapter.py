@@ -64,6 +64,19 @@ class RaisingPageDriver:
         raise self.error
 
 
+class PostSubmitUnknownPageDriver:
+    """Controlled page-driver fault used to exercise the durable unknown path."""
+
+    def __init__(self) -> None:
+        self.submit_attempted = False
+
+    def publish(
+        self, storage_state: dict, draft: DraftContent, image_paths: list[Path]
+    ) -> str:
+        self.submit_attempted = True
+        raise XhsPublishUnknownError("simulated post-submit result")
+
+
 class ContendingPageDriver:
     def __init__(self, contender: XhsAdapter, session_factory) -> None:
         self._contender = contender
@@ -368,14 +381,16 @@ def test_unknown_outcome_is_not_persisted_as_success_and_alerts_pipeline(
 ) -> None:
     """An ambiguous post-submit state cannot become success or an automatic retry."""
     _seed_job(session_factory, "job-5")
+    driver = PostSubmitUnknownPageDriver()
     adapter = XhsAdapter(
         "xhs-a",
         session_factory,
-        RaisingPageDriver(XhsPublishUnknownError("private browser detail")),
+        driver,
     )
 
     with pytest.raises(XhsPublishUnknownError):
         adapter.publish(_draft(), "job-5")
+    assert driver.submit_attempted is True
     assert _publish_records(session_factory, "job-5") == []
     with session_factory() as session:
         assert session.get(ContentJobRow, "job-5").status == JobStatus.ALERT.value
@@ -392,7 +407,7 @@ def test_unknown_outcome_is_not_persisted_as_success_and_alerts_pipeline(
 
     assert update["status"] is JobStatus.ALERT
     assert update["error"] == "XHS publish result is unknown; check the creator console"
-    assert "private browser detail" not in update["error"]
+    assert "simulated post-submit result" not in update["error"]
 
 
 def test_approval_does_not_insert_a_second_record_when_adapter_already_persisted(
