@@ -1,12 +1,33 @@
 """集中式配置读取（SPEC §1）。
 
-所有配置只从环境变量读取（os.environ），带默认值；仓库中禁止出现真实密钥。
+配置优先读取进程环境变量；从仓库根目录运行时会安全加载本地 `.env`。
 """
 
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+
+def _load_local_dotenv() -> None:
+    """Load only the current host-command directory's ignored `.env` file."""
+    load_dotenv(dotenv_path=Path.cwd() / ".env", override=False)
+
+
+def _cors_origins() -> tuple[str, ...]:
+    raw = os.environ.get(
+        "OMNI_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
+    )
+    origins = tuple(origin.strip() for origin in raw.split(",") if origin.strip())
+    if not origins or "*" in origins:
+        raise ValueError("OMNI_CORS_ORIGINS must name explicit origins")
+    return origins
+
+
+_load_local_dotenv()
 
 
 @dataclass
@@ -30,6 +51,7 @@ class Settings:
     credential_key: str = field(
         default_factory=lambda: os.environ.get("OMNI_CREDENTIAL_KEY", "")
     )
+    cors_origins: tuple[str, ...] = field(default_factory=_cors_origins)
     llm_api_key: str = field(
         default_factory=lambda: os.environ.get("OMNI_LLM_API_KEY", "")
     )

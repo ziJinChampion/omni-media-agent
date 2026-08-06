@@ -21,6 +21,29 @@ def test_health(client: TestClient) -> None:
     assert resp.json() == {"status": "ok"}
 
 
+def test_development_cors_allows_only_the_local_console(client: TestClient) -> None:
+    """Port 3000 can call port 8000, but arbitrary origins receive no CORS grant."""
+    preflight = client.options(
+        "/health",
+        headers={
+            "Origin": "http://localhost:3000",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    untrusted = client.options(
+        "/health",
+        headers={
+            "Origin": "https://evil.example",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+
+    assert preflight.status_code == 200
+    assert preflight.headers["access-control-allow-origin"] == "http://localhost:3000"
+    assert preflight.headers.get("access-control-allow-credentials") != "true"
+    assert "access-control-allow-origin" not in untrusted.headers
+
+
 def test_accounts_returns_two(client: TestClient) -> None:
     resp = client.get("/accounts")
     assert resp.status_code == 200

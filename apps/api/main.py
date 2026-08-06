@@ -11,12 +11,14 @@ from enum import Enum
 from typing import Any
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.agents.graph import run_job
 from core.agents.nodes import node_publish
+from core.config import get_settings
 from core.models.db import init_db
 from core.models.entities import ContentJobRow, PublishRecordRow, ensure_publish_record
 from core.models.schemas import (
@@ -44,6 +46,13 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="omni-media-agent", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=list(get_settings().cors_origins),
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type"],
+)
 app.include_router(account_credentials.router)
 
 
@@ -238,7 +247,7 @@ def approve_job(job_id: str, session: Session = Depends(get_db)) -> dict[str, An
     else:
         if not is_xhs or row.status != JobStatus.PUBLISHING.value:
             row.status = JobStatus.FAILED.value
-            row.error = (
+            row.error = update.get("error") or (
                 publish_result.error if publish_result is not None else "publish failed"
             )
 

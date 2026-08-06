@@ -453,6 +453,50 @@ def test_approval_does_not_insert_a_second_record_when_adapter_already_persisted
     assert [record.platform_post_id for record in records] == ["mock-job-6"]
 
 
+def test_approval_preserves_typed_publish_error(session_factory, monkeypatch) -> None:
+    """Discarding a typed XHS failure prevents the operator from taking the right action."""
+    account = AccountConfig(
+        name="mock-account",
+        platform=Platform.MOCK,
+        vertical=Vertical.CUSTOM,
+        keywords=["cats"],
+        cron="0 9 * * *",
+        human_review=True,
+    )
+    state = {
+        "job_id": "job-api-typed-error",
+        "account": account.model_dump(mode="json"),
+        "draft": _draft().model_dump(mode="json"),
+    }
+    with session_factory() as session:
+        session.add(
+            ContentJobRow(
+                id="job-api-typed-error",
+                account_name=account.name,
+                status=JobStatus.AWAITING_HUMAN.value,
+                topic="cats",
+                state_json=json.dumps(state),
+                judge_json=None,
+                error=None,
+                retry_count=0,
+            )
+        )
+        session.commit()
+        monkeypatch.setattr(
+            api_main,
+            "node_publish",
+            lambda _: {
+                "status": JobStatus.FAILED,
+                "error": "XHS session expired; sign in again",
+            },
+        )
+
+        response = approve_job("job-api-typed-error", session)
+
+    assert response["status"] == JobStatus.FAILED.value
+    assert response["error"] == "XHS session expired; sign in again"
+
+
 def test_api_loser_does_not_overwrite_winner_failed_status(
     session_factory, monkeypatch
 ) -> None:

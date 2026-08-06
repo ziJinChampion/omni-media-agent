@@ -19,6 +19,7 @@ dependencies = [
   "cryptography>=43",
   "playwright>=1.46",
   "psycopg[binary]>=3.2",
+  "python-dotenv>=1.0",
 ]
 
 [project.optional-dependencies]

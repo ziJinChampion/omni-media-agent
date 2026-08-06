@@ -7,15 +7,19 @@ import re
 import subprocess
 import sys
 import uuid
-from configparser import ConfigParser
+from pathlib import Path
 
 import pytest
+from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.schema import CreateSchema, DropSchema
 
+from core.alembic_config import set_database_url
+
 
 POSTGRES_TEST_URL = os.getenv("POSTGRES_TEST_URL")
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_require_test_database_rejects_production_database() -> None:
@@ -33,10 +37,10 @@ def test_database_url_with_schema_sets_only_search_path() -> None:
         schema_name,
     )
 
-    config = ConfigParser()
-    config.add_section("alembic")
-    config.set("alembic", "sqlalchemy.url", configured_url)
-    parsed_url = make_url(config.get("alembic", "sqlalchemy.url"))
+    assert "%%" not in configured_url
+    config = Config(str(ROOT / "alembic.ini"))
+    set_database_url(config, configured_url)
+    parsed_url = make_url(config.get_main_option("sqlalchemy.url"))
     assert parsed_url.database == "omni_media_test"
     assert parsed_url.password == "omni_local"
     assert parsed_url.query == {
@@ -72,7 +76,7 @@ def _database_url_with_schema(database_url: str, schema_name: str) -> str:
     configured_url = make_url(database_url).update_query_dict(
         {"options": f"-csearch_path={schema_name}"}
     )
-    return configured_url.render_as_string(hide_password=False).replace("%", "%%")
+    return configured_url.render_as_string(hide_password=False)
 
 
 @pytest.mark.skipif(not POSTGRES_TEST_URL, reason="set POSTGRES_TEST_URL")
