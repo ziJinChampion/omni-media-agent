@@ -332,7 +332,7 @@ function smoothPath(pts: { x: number; y: number }[]): string {
 }
 
 function TrendChart({ jobs }: { jobs: JobSummary[] }) {
-  const days = useMemo(last7Days, []);
+  const days = useMemo(() => last7Days(), []);
   const created = useMemo(() => bucketByDay(jobs, (j) => j.created_at), [jobs]);
   const published = useMemo(
     () => bucketByDay(jobs, (j) => (j.status === 'published' ? j.updated_at : null)),

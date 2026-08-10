@@ -6,6 +6,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
 import {
+  ApiError,
   approveJob,
   getCredentials,
   getAccounts,
@@ -80,7 +81,8 @@ export function useCredentials(accountName: string) {
     queryKey: queryKeys.credentials(accountName),
     queryFn: () => getCredentials(accountName),
     enabled: !!accountName,
-    retry: 1,
+    retry: (failureCount, error) =>
+      !(error instanceof ApiError && error.status === 404) && failureCount < 1,
   });
 }
 

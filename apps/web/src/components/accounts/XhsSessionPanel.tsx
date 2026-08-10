@@ -35,6 +35,10 @@ function formatTimestamp(value: string | null | undefined): string {
   return date.toISOString().slice(0, 16).replace('T', ' ');
 }
 
+function isNotFound(error: unknown): boolean {
+  return (error as { status?: number } | null)?.status === 404;
+}
+
 export default function XhsSessionPanel({ accountName }: { accountName: string }) {
   const queryClient = useQueryClient();
   const credentials = useCredentials(accountName);
@@ -78,6 +82,14 @@ export default function XhsSessionPanel({ accountName }: { accountName: string }
   };
 
   const credential = credentials.data;
+  const credentialMissing = credentials.isError && isNotFound(credentials.error);
+  const credentialStatus = credential
+    ? SESSION_LABELS[credential.session_status]
+    : credentialMissing
+      ? '尚未配置'
+      : credentials.isError
+        ? '读取失败'
+        : '正在读取';
 
   return (
     <section aria-labelledby="xhs-session-title" className="rounded-[12px] border border-border-subtle bg-glass p-4">
@@ -96,11 +108,14 @@ export default function XhsSessionPanel({ accountName }: { accountName: string }
               : 'border-status-awaiting/30 bg-status-awaiting/10 text-status-awaiting',
           )}
         >
-          {credential ? SESSION_LABELS[credential.session_status] : '正在读取'}
+          {credentialStatus}
         </span>
       </div>
 
       <p className="mt-2 text-[11px] text-text-muted">上次刷新：{formatTimestamp(credential?.session_updated_at)}</p>
+      {credentialMissing && (
+        <p className="mt-1 text-[11px] text-text-secondary">请先保存登录账号，再启动重新登录。</p>
+      )}
       {credential?.last_login_error && <p className="mt-1 text-[11px] text-status-failed">{credential.last_login_error}</p>}
 
       <div className="mt-4 grid gap-3">

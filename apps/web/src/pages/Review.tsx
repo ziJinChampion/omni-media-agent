@@ -27,6 +27,14 @@ const byCreatedAsc = (a: JobSummary, b: JobSummary) => +new Date(a.created_at) -
 
 const errStatus = (e: unknown): number | undefined => (e as { status?: number } | null)?.status;
 
+function useLatest<T>(value: T) {
+  const ref = useRef(value);
+  useEffect(() => {
+    ref.current = value;
+  }, [value]);
+  return ref;
+}
+
 /**
  * Review 审核队列 — dual-pane human review workbench.
  * Left: awaiting_human queue (FIFO, wait timers, ←/→ navigation).
@@ -46,16 +54,12 @@ export default function Review() {
 
   const [hiddenIds, setHiddenIds] = useState<Set<string>>(new Set());
   const [newIds, setNewIds] = useState<Set<string>>(new Set());
-  const [selectedId, setSelectedId] = useState<string | null>(() => focusParam);
   const [flash, setFlash] = useState<FlashKind | null>(null);
   const [exitKind, setExitKind] = useState<FlashKind | null>(null);
   const [rejectOpen, setRejectOpen] = useState(false);
   const [pressed, setPressed] = useState<'a' | 'r' | null>(null);
   const [processed, setProcessed] = useState({ approved: 0, rejected: 0 });
   const [now, setNow] = useState(() => Date.now());
-
-  const detailQuery = useJobDetail(selectedId);
-  const detail = detailQuery.data ?? null;
 
   const platformOf = useCallback(
     (accountName: string): Platform =>
@@ -68,56 +72,26 @@ export default function Review() {
     () => (jobs ?? []).filter((j) => !hiddenIds.has(j.job_id)).sort(byCreatedAsc),
     [jobs, hiddenIds],
   );
+  const selectedId = focusParam ?? queue[0]?.job_id ?? null;
+  const detailQuery = useJobDetail(selectedId);
+  const detail = detailQuery.data ?? null;
 
   /* ---------------- refs for the keyboard listener ---------------- */
-  const queueRef = useRef(queue);
-  queueRef.current = queue;
-  const selectedIdRef = useRef(selectedId);
-  selectedIdRef.current = selectedId;
+  const queueRef = useLatest(queue);
+  const selectedIdRef = useLatest(selectedId);
 
   const busy = approve.isPending || reject.isPending || !!flash;
   const canAct = !!detail && detail.status === 'awaiting_human' && !busy && !rejectOpen;
-  const canActRef = useRef(canAct);
-  canActRef.current = canAct;
+  const canActRef = useLatest(canAct);
 
   /* ---------------- selection helpers ---------------- */
   const selectJob = useCallback(
     (id: string | null) => {
-      setSelectedId(id);
       setSearchParams(id ? { focus: id } : {}, { replace: true });
     },
     [setSearchParams],
   );
-  const selectJobRef = useRef(selectJob);
-  selectJobRef.current = selectJob;
-
-  // external navigation with ?focus= (e.g. from Dashboard / Jobs)
-  useEffect(() => {
-    if (focusParam && focusParam !== selectedIdRef.current) setSelectedId(focusParam);
-  }, [focusParam]);
-
-  // default to the first queue card; drop selection when it vanished
-  useEffect(() => {
-    if (!jobs) return;
-    if (selectedId && !queue.some((j) => j.job_id === selectedId)) {
-      // keep read-only detail mode for a focus job that left the queue
-      if (focusParam === selectedId) return;
-      const next = queue[0] ?? null;
-      setSelectedId(next ? next.job_id : null);
-    } else if (!selectedId && queue.length > 0) {
-      setSelectedId(queue[0].job_id);
-    }
-  }, [jobs, queue, selectedId, focusParam]);
-
-  // hidden cards can be forgotten once the server data dropped the job
-  useEffect(() => {
-    if (!jobs) return;
-    setHiddenIds((prev) => {
-      const alive = new Set(jobs.map((j) => j.job_id));
-      const next = new Set([...prev].filter((id) => alive.has(id)));
-      return next.size === prev.size ? prev : next;
-    });
-  }, [jobs]);
+  const selectJobRef = useLatest(selectJob);
 
   // detect jobs that newly entered the queue (slide-in + amber flash)
   const seenRef = useRef<Set<string> | null>(null);
@@ -161,7 +135,7 @@ export default function Review() {
       const t = setTimeout(() => setExitKind(null), 450);
       return () => clearTimeout(t);
     },
-    [],
+    [queueRef, selectJobRef, selectedIdRef],
   );
 
   const handleActionError = useCallback(
@@ -192,9 +166,8 @@ export default function Review() {
       },
       onError: (e) => handleActionError(e, id),
     });
-  }, [approve, detail, platformOf, advanceAfter, handleActionError]);
-  const doApproveRef = useRef(doApprove);
-  doApproveRef.current = doApprove;
+  }, [approve, detail, platformOf, advanceAfter, canActRef, handleActionError, selectedIdRef]);
+  const doApproveRef = useLatest(doApprove);
 
   const doReject = useCallback(
     (reason: string) => {
@@ -215,7 +188,7 @@ export default function Review() {
         },
       );
     },
-    [reject, advanceAfter, handleActionError],
+    [reject, advanceAfter, handleActionError, selectedIdRef],
   );
 
   /* ---------------- keyboard: A / R / ← → ---------------- */
@@ -250,7 +223,7 @@ export default function Review() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [canActRef, doApproveRef, queueRef, selectJobRef, selectedIdRef]);
 
   /* ---------------- derived view state ---------------- */
   const done = processed.approved + processed.rejected;

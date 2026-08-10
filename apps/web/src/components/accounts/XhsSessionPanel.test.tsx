@@ -61,6 +61,20 @@ describe('XhsSessionPanel', () => {
     expect(password).not.toHaveAttribute('value', 'stored-secret');
   });
 
+  it('shows an actionable not-configured state for a missing credential', async () => {
+    server.use(
+      http.get(
+        '/api/accounts/xhs-facts/credentials',
+        () => HttpResponse.json({ detail: 'not found' }, { status: 404 }),
+      ),
+    );
+    renderWithQueryClient(<XhsSessionPanel accountName="xhs-facts" />);
+
+    expect(await screen.findByText('尚未配置')).toBeInTheDocument();
+    expect(screen.getByText('请先保存登录账号，再启动重新登录。')).toBeInTheDocument();
+    expect(screen.queryByText('正在读取')).not.toBeInTheDocument();
+  });
+
   it('shows the server-masked identifier after saving credentials', async () => {
     server.use(
       http.post('/api/accounts/xhs-facts/credentials', () => HttpResponse.json({
