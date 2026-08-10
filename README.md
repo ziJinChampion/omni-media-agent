@@ -70,6 +70,12 @@ docker compose up -d postgres
 .venv/bin/uvicorn apps.api.main:app --reload
 ```
 
+从仓库根目录启动的 Python/Alembic 命令会自动读取被忽略的 `.env`（已导出的
+环境变量优先）。API 启动后，在另一个终端执行 `cd apps/web && npm run dev`；默认
+Vite `/api` 代理会转发到 `http://localhost:8000`。如需直接设置
+`VITE_API_BASE=http://localhost:8000`，后端默认只允许本地 `:3000` 来源；可通过
+逗号分隔的 `OMNI_CORS_ORIGINS` 显式收窄允许来源，不能使用通配符。
+
 在实际使用小红书登录或发布前，请完整阅读
 [XHS MVP 手工冒烟测试](docs/xhs-mvp-smoke-test.md)。它要求使用专用测试账号，
 并说明会话失效、幂等发布和中断后的人工处理流程。

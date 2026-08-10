@@ -36,8 +36,12 @@ npx shadcn@latest add accordion alert-dialog alert aspect-ratio avatar badge bre
 
 ## 对接后端
 
-- API 基地址：环境变量 `VITE_API_BASE`，默认 `/api`（同源反代）。
-- 本地直连 FastAPI（默认 :8000）：`VITE_API_BASE=http://localhost:8000 npm run dev`（后端需放开 CORS），或在 `vite.config.ts` 中加 `/api` proxy。
+- API 基地址：环境变量 `VITE_API_BASE`，默认 `/api`。开发服务器会将默认 `/api`
+  代理到 `http://localhost:8000` 并去掉 `/api` 前缀，因此通常只需运行 `npm run dev`。
+- 如需直接连接 FastAPI（默认 :8000），可运行
+  `VITE_API_BASE=http://localhost:8000 npm run dev`。后端默认仅允许
+  `http://localhost:3000` 和 `http://127.0.0.1:3000`；可用逗号分隔的
+  `OMNI_CORS_ORIGINS` 配置其他明确来源，不能使用 `*`。
 - 后端不可达时前端自动切换 Mock 模式（Topbar 显示 MOCK 徽章，Mock 数据由本地 tick 驱动状态机流转，便于演示）。
 
 ## 小红书 MVP 联调
@@ -52,7 +56,8 @@ docker compose up -d postgres
 .venv/bin/uvicorn apps.api.main:app --reload
 ```
 
-然后在本目录运行 `VITE_API_BASE=http://localhost:8000 npm run dev`。实际登录和
+从仓库根目录运行的 host Python/Alembic 命令会自动读取 `.env`（已导出的环境变量
+优先）。然后在本目录运行 `npm run dev`，默认 `/api` 代理会连接本地 API。实际登录和
 测试发布只允许使用专用 XHS 测试账号，并按仓库根目录的
 [`docs/xhs-mvp-smoke-test.md`](../../docs/xhs-mvp-smoke-test.md) 执行。
 

@@ -18,15 +18,20 @@ state。
    ```
 
 2. 在 `.env` 中设置一个安全的 `OMNI_CREDENTIAL_KEY`，并确认 `DATABASE_URL` 指向本地
-   Compose PostgreSQL。不要提交 `.env`。
+   Compose PostgreSQL。上述从仓库根目录运行的 Python/Alembic 命令会自动读取 `.env`
+   （已导出的环境变量优先）；不要提交 `.env`。
 3. 确认 `configs/accounts.yaml` 中有一个平台为 `xhs` 的专用测试账号名称；以下用
    `<test-account>` 表示它。启动 API 后，`GET /accounts` 可用于确认名称。
 4. 在另一个终端启动管理台：
 
    ```bash
    cd apps/web
-   VITE_API_BASE=http://localhost:8000 npm run dev
+   npm run dev
    ```
+
+   默认 `/api` Vite 代理会连接本地 API。若改用
+   `VITE_API_BASE=http://localhost:8000` 直接连接，后端只允许明确配置的本地 CORS
+   来源，不能使用通配符。
 
 ## 冒烟清单
 
@@ -45,9 +50,9 @@ state。
 
    ```sql
    SELECT account_name, platform, session_status,
-          login_identifier_encrypted LIKE 'gAAAAA%' AS login_identifier_is_ciphertext,
-          password_encrypted LIKE 'gAAAAA%' AS password_is_ciphertext,
-          storage_state_encrypted LIKE 'gAAAAA%' AS storage_state_is_ciphertext
+          login_identifier_encrypted LIKE 'v1:gAAAAA%' AS login_identifier_is_ciphertext,
+          password_encrypted LIKE 'v1:gAAAAA%' AS password_is_ciphertext,
+          storage_state_encrypted LIKE 'v1:gAAAAA%' AS storage_state_is_ciphertext
    FROM account_credentials
    WHERE account_name = '<test-account>' AND platform = 'xhs';
    ```
