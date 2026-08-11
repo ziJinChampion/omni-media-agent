@@ -128,13 +128,19 @@ def test_alembic_upgrade_creates_xhs_mvp_schema() -> None:
                 "interactive_logins", schema=schema_name
             )
         }
+        assert {
+            column["name"]: column["nullable"]
+            for column in inspector.get_columns(
+                "account_credentials", schema=schema_name
+            )
+        }["login_identifier_encrypted"] is True
         with engine.connect() as connection:
             head = connection.execute(
                 text(
                     f'SELECT version_num FROM "{schema_name}".alembic_version'
                 )
             ).scalar_one()
-            assert head == "20260804_0006"
+            assert head == "20260811_0007"
     finally:
         try:
             if schema_created:

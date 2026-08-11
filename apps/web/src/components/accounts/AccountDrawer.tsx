@@ -7,7 +7,7 @@
 import { useEffect } from 'react';
 import { useNavigate } from 'react-router';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowRight, Play, X } from 'lucide-react';
+import { ArrowRight, Play, Trash2, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import {
   PLATFORM_LABELS,
@@ -27,6 +27,7 @@ interface Props {
   jobs: JobSummary[];
   onClose: () => void;
   onTrigger: (account: AccountConfig) => void;
+  onDelete?: (account: AccountConfig) => void;
 }
 
 function Block({ title, index, children }: { title?: string; index: number; children: React.ReactNode }) {
@@ -43,7 +44,17 @@ function Block({ title, index, children }: { title?: string; index: number; chil
   );
 }
 
-function DrawerBody({ account, jobs, onTrigger }: { account: AccountConfig; jobs: JobSummary[]; onTrigger: (a: AccountConfig) => void }) {
+function DrawerBody({
+  account,
+  jobs,
+  onTrigger,
+  onDelete,
+}: {
+  account: AccountConfig;
+  jobs: JobSummary[];
+  onTrigger: (a: AccountConfig) => void;
+  onDelete?: (a: AccountConfig) => void;
+}) {
   const navigate = useNavigate();
   const persona = personaPlatform(account);
   const personaColor = PERSONA_COLORS[persona];
@@ -102,13 +113,24 @@ function DrawerBody({ account, jobs, onTrigger }: { account: AccountConfig; jobs
             </div>
           </div>
         </div>
-        <button
-          onClick={() => onTrigger(account)}
-          className="btn-primary-gradient mt-4 flex w-full items-center justify-center gap-2 rounded-[10px] px-4 py-2.5 text-[13px] font-medium text-white transition-transform hover:scale-[1.01] active:scale-[0.98]"
-        >
-          <Play size={14} />
-          立即触发一次内容生产
-        </button>
+        <div className="mt-4 flex items-center gap-2.5">
+          <button
+            onClick={() => onTrigger(account)}
+            className="btn-primary-gradient flex flex-1 items-center justify-center gap-2 rounded-[10px] px-4 py-2.5 text-[13px] font-medium text-white transition-transform hover:scale-[1.01] active:scale-[0.98]"
+          >
+            <Play size={14} />
+            立即触发一次内容生产
+          </button>
+          {onDelete && (
+            <button
+              onClick={() => onDelete(account)}
+              className="flex items-center gap-1.5 rounded-[10px] border border-border-subtle px-3.5 py-2.5 text-[13px] text-text-secondary transition-colors hover:border-status-failed/50 hover:text-status-failed"
+            >
+              <Trash2 size={14} />
+              删除
+            </button>
+          )}
+        </div>
       </Block>
 
       {account.platform === 'xhs' && (
@@ -210,7 +232,7 @@ function DrawerBody({ account, jobs, onTrigger }: { account: AccountConfig; jobs
   );
 }
 
-export default function AccountDrawer({ account, jobs, onClose, onTrigger }: Props) {
+export default function AccountDrawer({ account, jobs, onClose, onTrigger, onDelete }: Props) {
   // esc to close
   useEffect(() => {
     if (!account) return;
@@ -251,7 +273,7 @@ export default function AccountDrawer({ account, jobs, onClose, onTrigger }: Pro
               </button>
             </div>
             <div className="flex-1 overflow-y-auto">
-              <DrawerBody account={account} jobs={jobs} onTrigger={onTrigger} />
+              <DrawerBody account={account} jobs={jobs} onTrigger={onTrigger} onDelete={onDelete} />
             </div>
           </motion.aside>
         </>

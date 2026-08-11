@@ -33,6 +33,9 @@ export interface AccountConfig {
   max_posts_per_day: number;
 }
 
+/** Payload accepted by `POST /accounts` */
+export type AccountCreateRequest = AccountConfig;
+
 export interface JobSummary {
   job_id: string;
   account_name: string;
@@ -115,7 +118,8 @@ export interface TriggerResponse {
 export interface CredentialPublic {
   account_name: string;
   platform: Platform;
-  login_identifier_masked: string;
+  /** null until the operator saves a phone/email; QR login does not need one */
+  login_identifier_masked: string | null;
   session_status: 'missing' | 'valid' | 'expired' | 'login_in_progress' | 'error';
   session_updated_at: string | null;
   last_login_error: string | null;

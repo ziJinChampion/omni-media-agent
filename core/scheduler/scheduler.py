@@ -1,7 +1,7 @@
 """Per-account cron scheduling based on APScheduler.
 
-Each account in ``configs/accounts.yaml`` gets a ``CronTrigger`` job that
-executes ``core.agents.graph.run_job`` with:
+Each stored account gets a ``CronTrigger`` job that executes
+``core.agents.graph.run_job`` with:
 
 * ``jitter`` (per-account, deterministic, within 300-1800 seconds) to
   stagger posts and reduce behavioural fingerprints;
@@ -23,6 +23,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import func, select
 
+from core.accounts.repository import AccountRepository
 from core.agents.graph import run_job
 from core.models.db import get_session
 from core.models.entities import ContentJobRow
@@ -38,7 +39,12 @@ JITTER_MAX_SECONDS = 1800
 
 MISFIRE_GRACE_TIME_SECONDS = 3600
 
-__all__ = ["load_account_configs", "start_scheduler", "DEFAULT_CONFIG_PATH"]
+__all__ = [
+    "load_account_configs",
+    "load_stored_account_configs",
+    "start_scheduler",
+    "DEFAULT_CONFIG_PATH",
+]
 
 
 def load_account_configs(path: str = DEFAULT_CONFIG_PATH) -> list[AccountConfig]:
@@ -49,12 +55,19 @@ def load_account_configs(path: str = DEFAULT_CONFIG_PATH) -> list[AccountConfig]
             platform: ...
             ...
 
-    Returns a list of validated ``AccountConfig`` DTOs.
+    Returns a list of validated ``AccountConfig`` DTOs. Accounts are managed in
+    the database at runtime; this remains for fixtures and scripted imports.
     """
     with Path(path).open("r", encoding="utf-8") as f:
         raw = yaml.safe_load(f) or {}
     accounts = raw.get("accounts", [])
     return [AccountConfig.model_validate(item) for item in accounts]
+
+
+def load_stored_account_configs() -> list[AccountConfig]:
+    """Load the operator-managed accounts from the database."""
+    with get_session() as session:
+        return AccountRepository(session).list_all()
 
 
 def _jitter_for(account_name: str) -> int:
@@ -92,9 +105,15 @@ def _run_job_with_limit(cfg: AccountConfig) -> None:
     run_job(cfg)
 
 
-def start_scheduler(config_path: str = DEFAULT_CONFIG_PATH) -> BackgroundScheduler:
-    """Register one cron job per account and start a BackgroundScheduler."""
-    configs = load_account_configs(config_path)
+def start_scheduler(
+    configs: list[AccountConfig] | None = None,
+) -> BackgroundScheduler:
+    """Register one cron job per account and start a BackgroundScheduler.
+
+    Accounts default to the stored ones so the worker picks up whatever the
+    console created.
+    """
+    configs = load_stored_account_configs() if configs is None else configs
     scheduler = BackgroundScheduler()
     for cfg in configs:
         trigger = CronTrigger.from_crontab(cfg.cron)

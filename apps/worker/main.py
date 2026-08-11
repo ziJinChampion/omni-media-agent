@@ -1,13 +1,12 @@
 """Worker entrypoint: ``python -m apps.worker.main`` (SPEC §3.12).
 
-Initialises the DB, starts the per-account cron scheduler, prints the
-registered jobs, then blocks forever.
+Initialises the DB, starts the cron scheduler for the stored accounts, prints
+the registered jobs, then blocks forever.
 """
 
 from __future__ import annotations
 
 import logging
-import os
 import time
 
 from core.models.db import init_db
@@ -22,8 +21,7 @@ logger = logging.getLogger(__name__)
 
 def main() -> None:
     init_db()
-    config_path = os.environ.get("OMNI_ACCOUNTS_CONFIG", "configs/accounts.yaml")
-    scheduler = start_scheduler(config_path)
+    scheduler = start_scheduler()
     jobs = scheduler.get_jobs()
     logger.info("scheduler started, %d job(s) registered:", len(jobs))
     for job in jobs:

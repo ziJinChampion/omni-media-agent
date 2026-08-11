@@ -9,6 +9,7 @@
 
 import type {
   AccountConfig,
+  AccountCreateRequest,
   CredentialPublic,
   HealthResponse,
   InteractiveLoginPublic,
@@ -19,6 +20,8 @@ import type {
 } from './types';
 import {
   mockApproveJob,
+  mockCreateAccount,
+  mockDeleteAccount,
   mockGetAccounts,
   mockGetHealth,
   mockGetJob,
@@ -79,6 +82,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       const text = await res.text().catch(() => '');
       throw new ApiError(res.status, text || `HTTP ${res.status}`);
     }
+    if (res.status === 204) return undefined as T;
     return (await res.json()) as T;
   } finally {
     clearTimeout(timer);
@@ -115,6 +119,20 @@ export function getHealth(): Promise<HealthResponse> {
 
 export function getAccounts(): Promise<AccountConfig[]> {
   return withFallback(() => request('/accounts'), mockGetAccounts);
+}
+
+export function createAccount(account: AccountCreateRequest): Promise<AccountConfig> {
+  return withFallback(
+    () => request('/accounts', { method: 'POST', body: JSON.stringify(account) }),
+    () => mockCreateAccount(account),
+  );
+}
+
+export function deleteAccount(name: string): Promise<void> {
+  return withFallback(
+    () => request(`/accounts/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+    () => mockDeleteAccount(name),
+  );
 }
 
 export function triggerAccount(name: string): Promise<TriggerResponse> {

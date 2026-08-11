@@ -1,0 +1,22 @@
+Metadata-Version: 2.4
+Name: omni-media-agent
+Version: 0.1.0
+Requires-Python: >=3.12
+License-File: LICENSE
+Requires-Dist: fastapi>=0.115
+Requires-Dist: uvicorn[standard]>=0.30
+Requires-Dist: sqlalchemy>=2.0
+Requires-Dist: pydantic>=2.7
+Requires-Dist: pyyaml>=6.0
+Requires-Dist: apscheduler<4,>=3.10
+Requires-Dist: langgraph>=0.2
+Requires-Dist: httpx>=0.27
+Requires-Dist: alembic>=1.13
+Requires-Dist: cryptography>=43
+Requires-Dist: playwright>=1.46
+Requires-Dist: psycopg[binary]>=3.2
+Requires-Dist: python-dotenv>=1.0
+Provides-Extra: dev
+Requires-Dist: pytest>=8; extra == "dev"
+Requires-Dist: pytest-asyncio>=0.23; extra == "dev"
+Dynamic: license-file

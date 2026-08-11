@@ -9,16 +9,29 @@
 import { useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { AnimatePresence, motion } from 'framer-motion';
+import { Plus } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
-import { useAccounts, useJobs, useTriggerAccount } from '@/lib/hooks';
-import { PLATFORM_LABELS, type AccountConfig, type Platform } from '@/lib/types';
+import {
+  useAccounts,
+  useCreateAccount,
+  useDeleteAccount,
+  useJobs,
+  useTriggerAccount,
+} from '@/lib/hooks';
+import {
+  PLATFORM_LABELS,
+  type AccountConfig,
+  type AccountCreateRequest,
+  type Platform,
+} from '@/lib/types';
 import ErrorBanner from '@/components/ErrorBanner';
 import EmptyState from '@/components/EmptyState';
 import { ConfirmModal } from '@/components/Modals';
 import ScheduleTimeline from '@/components/accounts/ScheduleTimeline';
 import AccountCard from '@/components/accounts/AccountCard';
 import AccountDrawer from '@/components/accounts/AccountDrawer';
+import AccountFormModal from '@/components/accounts/AccountFormModal';
 import { personaPlatform } from '@/components/accounts/utils';
 
 type PlatformFilter = 'all' | Platform;
@@ -34,6 +47,10 @@ function isFilter(v: string | null): v is PlatformFilter {
   return v === 'all' || v === 'xhs' || v === 'douyin' || v === 'mock';
 }
 
+function isConflict(error: unknown): boolean {
+  return (error as { status?: number } | null)?.status === 409;
+}
+
 /* ------------------------------------------------------------------ */
 /* S1 header                                                           */
 /* ------------------------------------------------------------------ */
@@ -43,11 +60,13 @@ function PageHeader({
   reviewCount,
   filter,
   onFilter,
+  onAdd,
 }: {
   total: number;
   reviewCount: number;
   filter: PlatformFilter;
   onFilter: (f: PlatformFilter) => void;
+  onAdd: () => void;
 }) {
   return (
     <div className="flex flex-wrap items-end justify-between gap-4">
@@ -81,30 +100,39 @@ function PageHeader({
         initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.3, delay: 0.25 }}
-        className="flex items-center gap-1 rounded-full border border-border-subtle bg-glass p-1"
+        className="flex items-center gap-2.5"
       >
-        {FILTER_CHIPS.map((c) => {
-          const active = filter === c.key;
-          return (
-            <button
-              key={c.key}
-              onClick={() => onFilter(c.key)}
-              className={cn(
-                'relative rounded-full px-3.5 py-1.5 text-[12px] transition-colors',
-                active ? 'text-accent-violet' : 'text-text-secondary hover:text-text-primary',
-              )}
-            >
-              {active && (
-                <motion.span
-                  layoutId="platform-chip-active"
-                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                  className="absolute inset-0 rounded-full border border-accent-violet/60 bg-accent-violet/10"
-                />
-              )}
-              <span className="relative">{c.label}</span>
-            </button>
-          );
-        })}
+        <div className="flex items-center gap-1 rounded-full border border-border-subtle bg-glass p-1">
+          {FILTER_CHIPS.map((c) => {
+            const active = filter === c.key;
+            return (
+              <button
+                key={c.key}
+                onClick={() => onFilter(c.key)}
+                className={cn(
+                  'relative rounded-full px-3.5 py-1.5 text-[12px] transition-colors',
+                  active ? 'text-accent-violet' : 'text-text-secondary hover:text-text-primary',
+                )}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="platform-chip-active"
+                    transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                    className="absolute inset-0 rounded-full border border-accent-violet/60 bg-accent-violet/10"
+                  />
+                )}
+                <span className="relative">{c.label}</span>
+              </button>
+            );
+          })}
+        </div>
+        <button
+          onClick={onAdd}
+          className="btn-primary-gradient flex items-center gap-1.5 rounded-full px-4 py-2 text-[12.5px] font-medium text-white transition-transform hover:scale-[1.02] active:scale-[0.97]"
+        >
+          <Plus size={14} />
+          添加账号
+        </button>
       </motion.div>
     </div>
   );
@@ -118,6 +146,8 @@ export default function Accounts() {
   const { data: accounts = [], isLoading } = useAccounts();
   const { data: jobs = [] } = useJobs({ limit: 100 });
   const trigger = useTriggerAccount();
+  const createAccount = useCreateAccount();
+  const removeAccount = useDeleteAccount();
   const navigate = useNavigate();
 
   const [searchParams, setSearchParams] = useSearchParams();
@@ -128,6 +158,8 @@ export default function Accounts() {
 
   const [selectedName, setSelectedName] = useState<string | null>(null);
   const [confirmAccount, setConfirmAccount] = useState<AccountConfig | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<AccountConfig | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
 
   const filtered = useMemo(
     () => (filter === 'all' ? accounts : accounts.filter((a) => personaPlatform(a) === filter)),
@@ -151,12 +183,50 @@ export default function Accounts() {
     });
   };
 
+  const submitAccount = (payload: AccountCreateRequest) => {
+    createAccount.mutate(payload, {
+      onSuccess: (account) => {
+        setFormOpen(false);
+        if (account.platform === 'xhs') {
+          // 打开详情抽屉，操作者可以立即扫码登录并保存登录态
+          setSelectedName(account.name);
+          toast.success(`已创建 ${account.name}`, { description: '请在账号详情中扫码登录小红书' });
+        } else {
+          toast.success(`已创建 ${account.name}`);
+        }
+      },
+      onError: (e) =>
+        toast.error('创建账号失败', {
+          description: isConflict(e) ? '账号名称已存在' : '请检查填写内容后重试',
+        }),
+    });
+  };
+
+  const confirmDelete = () => {
+    if (!deleteTarget) return;
+    const name = deleteTarget.name;
+    removeAccount.mutate(name, {
+      onSuccess: () => {
+        setDeleteTarget(null);
+        if (selectedName === name) setSelectedName(null);
+        toast.success(`已删除 ${name}`, { description: '该账号保存的登录态也已清除' });
+      },
+      onError: () => toast.error('删除账号失败', { description: '请稍后重试' }),
+    });
+  };
+
   return (
     <div className="flex flex-col gap-5">
       <ErrorBanner />
 
       {/* S1 */}
-      <PageHeader total={accounts.length} reviewCount={reviewCount} filter={filter} onFilter={setFilter} />
+      <PageHeader
+        total={accounts.length}
+        reviewCount={reviewCount}
+        filter={filter}
+        onFilter={setFilter}
+        onAdd={() => setFormOpen(true)}
+      />
 
       {/* S2 */}
       {isLoading ? (
@@ -173,11 +243,22 @@ export default function Accounts() {
           ))}
         </div>
       ) : filtered.length === 0 ? (
-        <div className="glass-panel">
+        <div className="glass-panel flex flex-col items-center">
           <EmptyState
-            title="该平台下暂无账号"
-            description="切换上方平台筛选查看其他账号，或等待新的受管账号接入矩阵"
+            title={accounts.length === 0 ? '还没有任何账号' : '该平台下暂无账号'}
+            description={
+              accounts.length === 0
+                ? '点击「添加账号」创建第一个账号；小红书账号可在创建后扫码登录并保存登录态'
+                : '切换上方平台筛选查看其他账号，或添加一个新的受管账号'
+            }
           />
+          <button
+            onClick={() => setFormOpen(true)}
+            className="btn-primary-gradient mb-6 flex items-center gap-1.5 rounded-[10px] px-4 py-2 text-[13px] font-medium text-white transition-transform hover:scale-[1.02] active:scale-[0.97]"
+          >
+            <Plus size={14} />
+            添加账号
+          </button>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
@@ -190,6 +271,7 @@ export default function Accounts() {
                 delay={i * 0.08}
                 onOpen={(acc) => setSelectedName(acc.name)}
                 onTrigger={setConfirmAccount}
+                onDelete={setDeleteTarget}
               />
             ))}
           </AnimatePresence>
@@ -202,6 +284,7 @@ export default function Accounts() {
         jobs={jobs}
         onClose={() => setSelectedName(null)}
         onTrigger={setConfirmAccount}
+        onDelete={setDeleteTarget}
       />
 
       <ConfirmModal
@@ -220,6 +303,34 @@ export default function Accounts() {
         loading={trigger.isPending}
         onConfirm={fire}
         onCancel={() => setConfirmAccount(null)}
+      />
+
+      <ConfirmModal
+        open={!!deleteTarget}
+        danger
+        title="删除账号"
+        description={
+          deleteTarget && (
+            <>
+              确认删除账号 <span className="font-mono text-accent-cyan">{deleteTarget.name}</span>？
+              <br />
+              <span className="text-text-muted">
+                调度将立即停止，已保存的登录态（cookie / token）会一并清除；历史工单保留。
+              </span>
+            </>
+          )
+        }
+        confirmText="删除账号"
+        loading={removeAccount.isPending}
+        onConfirm={confirmDelete}
+        onCancel={() => setDeleteTarget(null)}
+      />
+
+      <AccountFormModal
+        open={formOpen}
+        loading={createAccount.isPending}
+        onSubmit={submitAccount}
+        onCancel={() => setFormOpen(false)}
       />
     </div>
   );

@@ -14,7 +14,15 @@ interface ConfirmProps {
   onCancel: () => void;
 }
 
-function ModalShell({ children, onClose }: { children: ReactNode; onClose: () => void }) {
+export function ModalShell({
+  children,
+  onClose,
+  className,
+}: {
+  children: ReactNode;
+  onClose: () => void;
+  className?: string;
+}) {
   return (
     <motion.div
       className="fixed inset-0 z-[90] flex items-center justify-center p-4"
@@ -29,7 +37,10 @@ function ModalShell({ children, onClose }: { children: ReactNode; onClose: () =>
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.96, y: 6 }}
         transition={{ type: 'spring', stiffness: 380, damping: 30 }}
-        className="relative w-full max-w-[420px] rounded-[18px] border border-border-subtle bg-elevated p-5 shadow-2xl"
+        className={cn(
+          'relative w-full max-w-[420px] rounded-[18px] border border-border-subtle bg-elevated p-5 shadow-2xl',
+          className,
+        )}
       >
         {children}
       </motion.div>

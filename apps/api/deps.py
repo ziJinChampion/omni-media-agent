@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Generator
 
 from sqlalchemy.orm import Session
@@ -12,16 +11,6 @@ from core.accounts.xhs_login_page import PlaywrightXhsLoginDriver
 from core.config import get_settings
 from core.models.db import get_session
 from core.security.credentials import CredentialCipher
-
-# Default path of the accounts YAML config; can be overridden via env so
-# tests and deployments can point elsewhere without touching the CWD.
-ACCOUNTS_CONFIG_ENV = "OMNI_ACCOUNTS_CONFIG"
-DEFAULT_ACCOUNTS_CONFIG_PATH = "configs/accounts.yaml"
-
-
-def get_accounts_config_path() -> str:
-    """Path of the accounts YAML config (env-overridable)."""
-    return os.environ.get(ACCOUNTS_CONFIG_ENV, DEFAULT_ACCOUNTS_CONFIG_PATH)
 
 
 def get_credential_cipher() -> CredentialCipher:

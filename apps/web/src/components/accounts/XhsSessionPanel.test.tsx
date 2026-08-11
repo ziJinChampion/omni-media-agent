@@ -71,7 +71,9 @@ describe('XhsSessionPanel', () => {
     renderWithQueryClient(<XhsSessionPanel accountName="xhs-facts" />);
 
     expect(await screen.findByText('尚未配置')).toBeInTheDocument();
-    expect(screen.getByText('请先保存登录账号，再启动重新登录。')).toBeInTheDocument();
+    expect(
+      screen.getByText('直接点击「扫码登录」即可完成登录并保存登录态，下方账号密码为可选项。'),
+    ).toBeInTheDocument();
     expect(screen.queryByText('正在读取')).not.toBeInTheDocument();
   });
 

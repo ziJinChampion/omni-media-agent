@@ -10,12 +10,14 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
+from apscheduler.triggers.cron import CronTrigger
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from core.accounts.repository import AccountAlreadyExistsError, AccountRepository
 from core.agents.graph import run_job
 from core.agents.nodes import node_publish
 from core.config import get_settings
@@ -30,11 +32,11 @@ from core.models.schemas import (
     Metrics,
     Platform,
     PublishResult,
+    Vertical,
 )
-from core.scheduler.scheduler import load_account_configs
 
 from apps.api import account_credentials
-from apps.api.deps import get_accounts_config_path, get_db
+from apps.api.deps import get_db
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +52,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=list(get_settings().cors_origins),
     allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type"],
 )
 app.include_router(account_credentials.router)
@@ -136,6 +138,52 @@ def _get_job_or_404(session: Session, job_id: str) -> ContentJobRow:
     return row
 
 
+class AccountCreateRequest(BaseModel):
+    """Operator-supplied account definition."""
+
+    name: str = Field(min_length=1, max_length=128)
+    platform: Platform
+    vertical: Vertical
+    keywords: list[str] = Field(min_length=1)
+    cron: str
+    style_prompt: str = ""
+    human_review: bool = False
+    max_posts_per_day: int = Field(default=1, ge=1, le=50)
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, value: str) -> str:
+        """Names address accounts in URLs and job rows, so keep them opaque-safe."""
+        name = value.strip()
+        if not name:
+            raise ValueError("name must not be blank")
+        if any(char.isspace() for char in name) or "/" in name or "\\" in name:
+            raise ValueError("name must not contain whitespace or slashes")
+        return name
+
+    @field_validator("keywords")
+    @classmethod
+    def _validate_keywords(cls, value: list[str]) -> list[str]:
+        keywords = [keyword.strip() for keyword in value if keyword.strip()]
+        if not keywords:
+            raise ValueError("at least one keyword is required")
+        return keywords
+
+    @field_validator("cron")
+    @classmethod
+    def _validate_cron(cls, value: str) -> str:
+        """Reject a cron the scheduler could not register later."""
+        cron = value.strip()
+        try:
+            CronTrigger.from_crontab(cron)
+        except ValueError as exc:
+            raise ValueError("cron must be a valid 5-field expression") from exc
+        return cron
+
+    def to_config(self) -> AccountConfig:
+        return AccountConfig.model_validate(self.model_dump())
+
+
 def _require_awaiting_human(row: ContentJobRow) -> None:
     if JobStatus(row.status) is not JobStatus.AWAITING_HUMAN:
         raise HTTPException(
@@ -155,14 +203,40 @@ def health() -> dict[str, str]:
 
 
 @app.get("/accounts")
-def list_accounts() -> list[AccountConfig]:
-    return load_account_configs(get_accounts_config_path())
+def list_accounts(session: Session = Depends(get_db)) -> list[AccountConfig]:
+    return AccountRepository(session).list_all()
+
+
+@app.post("/accounts", status_code=status.HTTP_201_CREATED)
+def create_account(
+    payload: AccountCreateRequest, session: Session = Depends(get_db)
+) -> AccountConfig:
+    try:
+        account = AccountRepository(session).create(payload.to_config())
+    except AccountAlreadyExistsError:
+        raise HTTPException(
+            status_code=409, detail=f"account {payload.name} already exists"
+        ) from None
+    session.commit()
+    return account
+
+
+@app.delete("/accounts/{name}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_account(name: str, session: Session = Depends(get_db)) -> Response:
+    """Remove an account together with any stored platform session."""
+    if not AccountRepository(session).delete(name):
+        raise HTTPException(status_code=404, detail=f"account {name} not found")
+    session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.post("/accounts/{name}/trigger")
-def trigger_account(name: str, background_tasks: BackgroundTasks) -> dict[str, str]:
-    configs = load_account_configs(get_accounts_config_path())
-    account = next((c for c in configs if c.name == name), None)
+def trigger_account(
+    name: str,
+    background_tasks: BackgroundTasks,
+    session: Session = Depends(get_db),
+) -> dict[str, str]:
+    account = AccountRepository(session).get(name)
     if account is None:
         raise HTTPException(status_code=404, detail=f"account {name} not found")
     job_id = str(uuid.uuid4())

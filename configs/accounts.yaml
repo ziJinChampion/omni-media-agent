@@ -1,3 +1,5 @@
+# 示例配置，仅作字段参考与测试夹具使用。
+# 运行时账号由控制台「添加账号」写入数据库，编辑本文件不会影响正在运行的系统。
 accounts:
   - name: animal-facts
     platform: mock          # 占位，接真实平台时改 xhs/douyin

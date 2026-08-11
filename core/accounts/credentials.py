@@ -28,22 +28,14 @@ class CredentialRepository:
         self,
         account_name: str,
         platform: Platform,
-        login_identifier: str,
+        login_identifier: str | None = None,
         password: str | None = None,
         storage_state: dict | None = None,
     ) -> CredentialPublic:
         """Create or update credentials without clearing omitted optional secrets."""
-        row = self._session.get(AccountCredentialRow, account_name)
-        if row is None:
-            row = AccountCredentialRow(
-                account_name=account_name,
-                platform=platform.value,
-                login_identifier_encrypted=self._cipher.encrypt(login_identifier),
-                session_status=SessionStatus.MISSING.value,
-            )
-            self._session.add(row)
-        else:
-            row.platform = platform.value
+        row = self._ensure_row(account_name, platform)
+        row.platform = platform.value
+        if login_identifier is not None:
             row.login_identifier_encrypted = self._cipher.encrypt(login_identifier)
 
         if password is not None:
@@ -60,12 +52,17 @@ class CredentialRepository:
         return self._to_public(row) if row is not None else None
 
     def update_session(
-        self, account_name: str, storage_state: dict
+        self,
+        account_name: str,
+        storage_state: dict,
+        platform: Platform = Platform.XHS,
     ) -> CredentialPublic:
-        """Store a freshly authenticated browser session for an existing account."""
-        row = self._session.get(AccountCredentialRow, account_name)
-        if row is None:
-            raise KeyError(f"credential not found for account: {account_name}")
+        """Store a freshly authenticated browser session for an account.
+
+        A first-time QR-code login has no credential row yet, so one is created
+        to hold the resulting cookies.
+        """
+        row = self._ensure_row(account_name, platform)
         row.storage_state_encrypted = self._cipher.encrypt(json.dumps(storage_state))
         row.session_status = SessionStatus.VALID.value
         row.session_updated_at = datetime.now(timezone.utc)
@@ -81,7 +78,7 @@ class CredentialRepository:
         return CredentialSecrets(
             account_name=row.account_name,
             platform=Platform(row.platform),
-            login_identifier=self._cipher.decrypt(row.login_identifier_encrypted),
+            login_identifier=self._decrypt_identifier(row),
             password=(
                 self._cipher.decrypt(row.password_encrypted)
                 if row.password_encrypted is not None
@@ -94,12 +91,31 @@ class CredentialRepository:
             ),
         )
 
+    def _ensure_row(
+        self, account_name: str, platform: Platform
+    ) -> AccountCredentialRow:
+        row = self._session.get(AccountCredentialRow, account_name)
+        if row is None:
+            row = AccountCredentialRow(
+                account_name=account_name,
+                platform=platform.value,
+                session_status=SessionStatus.MISSING.value,
+            )
+            self._session.add(row)
+        return row
+
+    def _decrypt_identifier(self, row: AccountCredentialRow) -> str | None:
+        if row.login_identifier_encrypted is None:
+            return None
+        return self._cipher.decrypt(row.login_identifier_encrypted)
+
     def _to_public(self, row: AccountCredentialRow) -> CredentialPublic:
+        identifier = self._decrypt_identifier(row)
         return CredentialPublic(
             account_name=row.account_name,
             platform=Platform(row.platform),
-            login_identifier_masked=mask_identifier(
-                self._cipher.decrypt(row.login_identifier_encrypted)
+            login_identifier_masked=(
+                mask_identifier(identifier) if identifier is not None else None
             ),
             session_status=SessionStatus(row.session_status),
             session_updated_at=row.session_updated_at,

@@ -113,7 +113,7 @@ omni-media-agent/
 │   ├── scheduler/      # cron 调度
 │   └── models/         # 域模型 & DB schema
 ├── configs/
-│   └── accounts.yaml   # 账号与垂类配置（凭证走 env）
+│   └── accounts.yaml   # 账号字段示例（运行时账号存 DB，登录态加密存 DB）
 └── docs/
 ```
 

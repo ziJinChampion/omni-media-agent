@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from core.accounts.credentials import CredentialRepository
 from core.accounts.xhs_login_page import XhsLoginDriver
 from core.models.entities import InteractiveLoginRow
-from core.models.schemas import InteractiveLoginPublic, LoginStatus
+from core.models.schemas import InteractiveLoginPublic, LoginStatus, Platform
 from core.security.credentials import CredentialCipher
 
 
@@ -160,7 +160,7 @@ class InteractiveLoginService:
             if row is None:
                 return
             CredentialRepository(session, self._cipher).update_session(
-                row.account_name, state
+                row.account_name, state, Platform.XHS
             )
             row.status = LoginStatus.SUCCEEDED.value
             row.error = None

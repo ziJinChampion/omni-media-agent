@@ -113,7 +113,8 @@ class AccountCredentialRow(Base):
 
     account_name: Mapped[str] = mapped_column(String(128), primary_key=True)
     platform: Mapped[str] = mapped_column(String(32), nullable=False)
-    login_identifier_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    # Optional: a QR-code login yields a session without any typed identifier.
+    login_identifier_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     password_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     storage_state_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     session_status: Mapped[str] = mapped_column(

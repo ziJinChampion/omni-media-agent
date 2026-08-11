@@ -7,6 +7,7 @@
 
 import type {
   AccountConfig,
+  AccountCreateRequest,
   DraftContent,
   HealthResponse,
   JobDetail,
@@ -38,7 +39,7 @@ const img = (slug: string) => `https://picsum.photos/seed/${slug}/800/600`;
 /* Accounts (fields per info.md)                                       */
 /* ------------------------------------------------------------------ */
 
-const ACCOUNTS: AccountConfig[] = [
+const SEED_ACCOUNTS: AccountConfig[] = [
   {
     name: 'animal-facts',
     platform: 'mock',
@@ -60,6 +61,8 @@ const ACCOUNTS: AccountConfig[] = [
     max_posts_per_day: 4,
   },
 ];
+
+let ACCOUNTS: AccountConfig[] = structuredClone(SEED_ACCOUNTS);
 
 /* ------------------------------------------------------------------ */
 /* Content building blocks                                             */
@@ -390,6 +393,24 @@ export async function mockGetAccounts(): Promise<AccountConfig[]> {
   return structuredClone(ACCOUNTS);
 }
 
+export async function mockCreateAccount(account: AccountCreateRequest): Promise<AccountConfig> {
+  await latency();
+  if (ACCOUNTS.some((a) => a.name === account.name)) {
+    throw new MockApiError(409, `account ${account.name} already exists`);
+  }
+  const created = structuredClone(account);
+  ACCOUNTS.push(created);
+  return structuredClone(created);
+}
+
+export async function mockDeleteAccount(name: string): Promise<void> {
+  await latency();
+  const index = ACCOUNTS.findIndex((a) => a.name === name);
+  if (index === -1) throw new MockApiError(404, `account not found: ${name}`);
+  ACCOUNTS.splice(index, 1);
+  store = store.filter((j) => j.account_name !== name);
+}
+
 export async function mockTriggerAccount(name: string): Promise<TriggerResponse> {
   await latency();
   const account = ACCOUNTS.find((a) => a.name === name);
@@ -470,4 +491,5 @@ export async function mockRejectJob(jobId: string, reason?: string): Promise<Job
 /** reset the store (tests / hot reload) */
 export function __resetMockStore() {
   store = seeds();
+  ACCOUNTS = structuredClone(SEED_ACCOUNTS);
 }

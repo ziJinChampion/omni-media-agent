@@ -114,13 +114,15 @@ export default function XhsSessionPanel({ accountName }: { accountName: string }
 
       <p className="mt-2 text-[11px] text-text-muted">上次刷新：{formatTimestamp(credential?.session_updated_at)}</p>
       {credentialMissing && (
-        <p className="mt-1 text-[11px] text-text-secondary">请先保存登录账号，再启动重新登录。</p>
+        <p className="mt-1 text-[11px] text-text-secondary">
+          直接点击「扫码登录」即可完成登录并保存登录态，下方账号密码为可选项。
+        </p>
       )}
       {credential?.last_login_error && <p className="mt-1 text-[11px] text-status-failed">{credential.last_login_error}</p>}
 
       <div className="mt-4 grid gap-3">
         <label className="grid gap-1 text-[11px] text-text-secondary">
-          登录账号
+          登录账号<span className="ml-1 text-text-muted">可选</span>
           <input
             aria-label="登录账号"
             value={identifier}
@@ -161,11 +163,13 @@ export default function XhsSessionPanel({ accountName }: { accountName: string }
           className="flex items-center gap-1.5 rounded-[8px] bg-xhs px-3 py-2 text-[12px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
         >
           {startLogin.isPending || loginIsActive ? <LoaderCircle size={13} className="animate-spin" /> : <RefreshCw size={13} />}
-          重新登录
+          {credential ? '重新登录' : '扫码登录'}
         </button>
       </div>
 
-      <p className="mt-3 text-[11px] leading-relaxed text-text-muted">登录窗口将打开，请在浏览器内完成二维码、短信或验证码验证。</p>
+      <p className="mt-3 text-[11px] leading-relaxed text-text-muted">
+        登录窗口将打开，请在浏览器内完成二维码、短信或验证码验证。登录成功后 cookie / token 会加密保存，用于后续自动发布。
+      </p>
       {loginStatus && <p className="mt-2 text-[12px] text-text-primary">{LOGIN_LABELS[loginStatus]}</p>}
       {login.isError && <p className="mt-1 text-[11px] text-status-failed">登录状态获取失败，请稍后重试。</p>}
     </section>

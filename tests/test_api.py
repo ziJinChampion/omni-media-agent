@@ -4,14 +4,43 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import delete
 
 from apps.api.main import app
+from core.models.db import get_session
+from core.models.entities import AccountRow
 from core.models.schemas import JobStatus
+
+ANIMAL_ACCOUNT = {
+    "name": "animal-facts",
+    "platform": "mock",
+    "vertical": "animal",
+    "keywords": ["奇特动物"],
+    "cron": "0 9 * * *",
+    "style_prompt": "小红书种草体",
+    "human_review": False,
+    "max_posts_per_day": 1,
+}
+GEO_ACCOUNT = {
+    "name": "geo-facts",
+    "platform": "mock",
+    "vertical": "geography",
+    "keywords": ["地理冷知识"],
+    "cron": "30 9 * * *",
+    "style_prompt": "抖音文案体",
+    "human_review": True,
+    "max_posts_per_day": 1,
+}
 
 
 @pytest.fixture()
 def client():
     with TestClient(app) as c:  # triggers lifespan -> init_db()
+        with get_session() as session:
+            session.execute(delete(AccountRow))
+            session.commit()
+        for account in (ANIMAL_ACCOUNT, GEO_ACCOUNT):
+            assert c.post("/accounts", json=account).status_code == 201
         yield c
 
 
@@ -44,12 +73,83 @@ def test_development_cors_allows_only_the_local_console(client: TestClient) -> N
     assert "access-control-allow-origin" not in untrusted.headers
 
 
-def test_accounts_returns_two(client: TestClient) -> None:
+def test_accounts_lists_only_stored_accounts(client: TestClient) -> None:
+    """Listing config-file accounts would show accounts the operator never added."""
     resp = client.get("/accounts")
     assert resp.status_code == 200
     accounts = resp.json()
-    assert len(accounts) == 2
-    assert {a["name"] for a in accounts} == {"animal-facts", "geo-facts"}
+    assert [a["name"] for a in accounts] == ["animal-facts", "geo-facts"]
+
+    client.delete("/accounts/animal-facts")
+    client.delete("/accounts/geo-facts")
+
+    assert client.get("/accounts").json() == []
+
+
+def test_create_account_persists_the_full_config(client: TestClient) -> None:
+    """A created account must come back with every scheduling field intact."""
+    payload = {
+        "name": "xhs-animal",
+        "platform": "xhs",
+        "vertical": "animal",
+        "keywords": [" 深海生物 ", ""],
+        "cron": "15 8 * * *",
+        "style_prompt": "短句 + emoji",
+        "human_review": True,
+        "max_posts_per_day": 3,
+    }
+
+    created = client.post("/accounts", json=payload)
+
+    assert created.status_code == 201
+    assert created.json() == {
+        **payload,
+        "keywords": ["深海生物"],
+    }
+    assert created.json() in client.get("/accounts").json()
+
+
+def test_create_account_rejects_a_duplicate_name(client: TestClient) -> None:
+    """Two accounts with one name would make job attribution ambiguous."""
+    resp = client.post("/accounts", json=ANIMAL_ACCOUNT)
+
+    assert resp.status_code == 409
+    assert len(client.get("/accounts").json()) == 2
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("cron", "not a cron"),
+        ("cron", "0 9 * *"),
+        ("name", "  "),
+        ("name", "has space"),
+        ("name", "a/b"),
+        ("keywords", []),
+        ("max_posts_per_day", 0),
+    ],
+)
+def test_create_account_rejects_unusable_configuration(
+    client: TestClient, field: str, value: object
+) -> None:
+    """An account the scheduler cannot run must not reach the database."""
+    resp = client.post("/accounts", json={**ANIMAL_ACCOUNT, "name": "new", field: value})
+
+    assert resp.status_code == 422
+    assert len(client.get("/accounts").json()) == 2
+
+
+def test_delete_account_stops_scheduling_and_triggering(client: TestClient) -> None:
+    """A deleted account must no longer be schedulable or triggerable."""
+    resp = client.delete("/accounts/animal-facts")
+
+    assert resp.status_code == 204
+    assert "animal-facts" not in {a["name"] for a in client.get("/accounts").json()}
+    assert client.post("/accounts/animal-facts/trigger").status_code == 404
+
+
+def test_delete_unknown_account_404(client: TestClient) -> None:
+    assert client.delete("/accounts/nope").status_code == 404
 
 
 def test_trigger_and_get_job(client: TestClient) -> None:

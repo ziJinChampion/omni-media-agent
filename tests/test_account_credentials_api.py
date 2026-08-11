@@ -9,9 +9,12 @@ from sqlalchemy import delete
 
 from apps.api import deps
 from apps.api.main import app
+from core.accounts.credentials import CredentialRepository
 from core.accounts.login import InteractiveLoginService
+from core.accounts.repository import AccountRepository
 from core.models.db import get_session
-from core.models.entities import AccountCredentialRow, InteractiveLoginRow
+from core.models.entities import AccountCredentialRow, AccountRow, InteractiveLoginRow
+from core.models.schemas import AccountConfig, Platform, Vertical
 from core.security.credentials import CredentialCipher
 
 
@@ -20,35 +23,18 @@ def credential_key() -> str:
     return Fernet.generate_key().decode()
 
 
-@pytest.fixture()
-def accounts_config(tmp_path, monkeypatch) -> None:
-    path = tmp_path / "accounts.yaml"
-    path.write_text(
-        """
-accounts:
-  - name: xhs-facts
-    platform: xhs
-    vertical: animal
-    keywords: [小红书]
-    cron: "0 9 * * *"
-  - name: xhs-empty
-    platform: xhs
-    vertical: animal
-    keywords: [小红书]
-    cron: "0 9 * * *"
-  - name: animal-facts
-    platform: mock
-    vertical: animal
-    keywords: [奇特动物]
-    cron: "0 9 * * *"
-""".strip(),
-        encoding="utf-8",
+def _account(name: str, platform: Platform) -> AccountConfig:
+    return AccountConfig(
+        name=name,
+        platform=platform,
+        vertical=Vertical.ANIMAL,
+        keywords=["小红书"],
+        cron="0 9 * * *",
     )
-    monkeypatch.setenv("OMNI_ACCOUNTS_CONFIG", str(path))
 
 
 @pytest.fixture()
-def client(accounts_config, credential_key: str):
+def client(credential_key: str):
     cipher_dependency = getattr(deps, "get_credential_cipher", None)
     if cipher_dependency is not None:
         app.dependency_overrides[cipher_dependency] = lambda: CredentialCipher(
@@ -58,6 +44,11 @@ def client(accounts_config, credential_key: str):
         with get_session() as session:
             session.execute(delete(InteractiveLoginRow))
             session.execute(delete(AccountCredentialRow))
+            session.execute(delete(AccountRow))
+            repository = AccountRepository(session)
+            repository.create(_account("xhs-facts", Platform.XHS))
+            repository.create(_account("xhs-empty", Platform.XHS))
+            repository.create(_account("animal-facts", Platform.MOCK))
             session.commit()
         yield test_client
     app.dependency_overrides.clear()
@@ -219,3 +210,47 @@ def test_login_post_returns_pollable_terminal_status(
         "updated_at": status.json()["updated_at"],
         "finished_at": status.json()["finished_at"],
     }
+
+
+def test_login_without_saved_credentials_stores_the_session(
+    client: TestClient, credential_key: str
+) -> None:
+    """A freshly added account logs in by QR code, so its cookies must persist."""
+    from apps.api.deps import get_interactive_login_service
+
+    login_service = InteractiveLoginService(
+        get_session,
+        CredentialCipher(credential_key),
+        lambda: SuccessfulLoginDriver(),
+        run_async=False,
+    )
+    app.dependency_overrides[get_interactive_login_service] = lambda: login_service
+
+    assert client.post("/accounts/xhs-empty/xhs/login").status_code == 202
+
+    credential = client.get("/accounts/xhs-empty/credentials")
+    assert credential.status_code == 200
+    assert credential.json()["session_status"] == "valid"
+    assert credential.json()["login_identifier_masked"] is None
+    assert "browser-only" not in credential.text
+
+    with get_session() as session:
+        secrets = CredentialRepository(
+            session, CredentialCipher(credential_key)
+        ).get_secrets("xhs-empty")
+    assert secrets is not None
+    assert secrets.storage_state["cookies"][0]["value"] == "browser-only"
+
+
+def test_deleting_an_account_removes_its_stored_session(
+    client: TestClient, credential_key: str
+) -> None:
+    """Keeping cookies for a deleted account would leave usable platform access."""
+    client.post(
+        "/accounts/xhs-facts/credentials", json={"login_identifier": "13800138000"}
+    )
+
+    assert client.delete("/accounts/xhs-facts").status_code == 204
+
+    with get_session() as session:
+        assert session.get(AccountCredentialRow, "xhs-facts") is None

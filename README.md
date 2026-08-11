@@ -103,7 +103,7 @@ POSTGRES_TEST_URL=postgresql+psycopg://omni:omni_local@localhost:5432/omni_media
 │   ├── api/            # FastAPI 管理台后端（账号/工单/审核 API）
 │   ├── worker/         # APScheduler 调度进程（cron 按账号触发流水线）
 │   └── web/            # React 管理台前端（见下节）
-├── configs/            # 账号矩阵配置（accounts.yaml：关键词/风格/cron/配额/审核模式）
+├── configs/            # accounts.yaml 字段示例（运行时账号存于数据库，由管理台增删）
 ├── tests/              # pytest（20 项：schemas / 去重 / 状态机 / API / 调度）
 └── docs/               # 架构与决策文档
 ```

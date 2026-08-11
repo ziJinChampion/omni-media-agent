@@ -8,6 +8,8 @@ import { useSyncExternalStore } from 'react';
 import {
   ApiError,
   approveJob,
+  createAccount,
+  deleteAccount,
   getCredentials,
   getAccounts,
   getHealth,
@@ -21,7 +23,13 @@ import {
   subscribeMockMode,
   triggerAccount,
 } from './api';
-import type { InteractiveLoginPublic, JobsFilter, JobStatus } from './types';
+import type {
+  AccountConfig,
+  AccountCreateRequest,
+  InteractiveLoginPublic,
+  JobsFilter,
+  JobStatus,
+} from './types';
 
 export const REFETCH_INTERVAL = 10_000;
 
@@ -54,6 +62,35 @@ export function useAccounts() {
     queryFn: getAccounts,
     refetchInterval: REFETCH_INTERVAL,
     retry: 1,
+  });
+}
+
+export function useCreateAccount() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (account: AccountCreateRequest) => createAccount(account),
+    onSuccess: (account) => {
+      // 立即写入缓存，调用方可以马上打开新账号的详情抽屉去登录
+      qc.setQueryData<AccountConfig[]>(queryKeys.accounts, (current) =>
+        current ? [...current, account] : [account],
+      );
+      void qc.invalidateQueries({ queryKey: queryKeys.accounts });
+    },
+  });
+}
+
+export function useDeleteAccount() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (name: string) => deleteAccount(name),
+    onSuccess: (_data, name) => {
+      qc.removeQueries({ queryKey: queryKeys.credentials(name) });
+      qc.setQueryData<AccountConfig[]>(queryKeys.accounts, (current) =>
+        current?.filter((account) => account.name !== name),
+      );
+      void qc.invalidateQueries({ queryKey: queryKeys.accounts });
+      void qc.invalidateQueries({ queryKey: ['jobs'] });
+    },
   });
 }
 

@@ -93,7 +93,7 @@ class CredentialPublic(BaseModel):
 
     account_name: str
     platform: Platform
-    login_identifier_masked: str
+    login_identifier_masked: str | None = None
     session_status: SessionStatus
     session_updated_at: datetime | None = None
     last_login_error: str | None = None
@@ -104,7 +104,7 @@ class CredentialSecrets(BaseModel):
 
     account_name: str
     platform: Platform
-    login_identifier: str
+    login_identifier: str | None = None
     password: str | None = None
     storage_state: dict | None = None
 

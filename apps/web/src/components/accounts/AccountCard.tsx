@@ -6,7 +6,7 @@
 
 import { useState } from 'react';
 import { motion } from 'framer-motion';
-import { CalendarClock, Play, Quote, Tags } from 'lucide-react';
+import { CalendarClock, Play, Quote, Tags, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { PLATFORM_LABELS, VERTICAL_LABELS, type AccountConfig, type JobSummary } from '@/lib/types';
 import AccountAvatar from '@/components/AccountAvatar';
@@ -22,6 +22,7 @@ interface Props {
   delay: number;
   onOpen: (account: AccountConfig) => void;
   onTrigger: (account: AccountConfig) => void;
+  onDelete: (account: AccountConfig) => void;
 }
 
 const KW_COLLAPSED = 4;
@@ -38,7 +39,7 @@ function Row({ icon, label, children }: { icon: React.ReactNode; label: string; 
   );
 }
 
-export default function AccountCard({ account, jobs, delay, onOpen, onTrigger }: Props) {
+export default function AccountCard({ account, jobs, delay, onOpen, onTrigger, onDelete }: Props) {
   const [kwExpanded, setKwExpanded] = useState(false);
   const persona = personaPlatform(account);
   const personaColor = PERSONA_COLORS[persona];
@@ -174,6 +175,16 @@ export default function AccountCard({ account, jobs, delay, onOpen, onTrigger }:
           </span>
         </span>
         <span className="ml-auto flex items-center gap-2">
+          <button
+            aria-label={`删除账号 ${account.name}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onDelete(account);
+            }}
+            className="flex items-center justify-center rounded-[10px] border border-border-subtle p-1.5 text-text-muted transition-all hover:border-status-failed/50 hover:text-status-failed hover:scale-[1.02] active:scale-[0.97]"
+          >
+            <Trash2 size={13} />
+          </button>
           <button
             onClick={(e) => {
               e.stopPropagation();

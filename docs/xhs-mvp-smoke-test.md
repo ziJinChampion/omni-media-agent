@@ -20,8 +20,8 @@ state。
 2. 在 `.env` 中设置一个安全的 `OMNI_CREDENTIAL_KEY`，并确认 `DATABASE_URL` 指向本地
    Compose PostgreSQL。上述从仓库根目录运行的 Python/Alembic 命令会自动读取 `.env`
    （已导出的环境变量优先）；不要提交 `.env`。
-3. 确认 `configs/accounts.yaml` 中有一个平台为 `xhs` 的专用测试账号名称；以下用
-   `<test-account>` 表示它。启动 API 后，`GET /accounts` 可用于确认名称。
+3. 在管理台 Accounts 页面点击「添加账号」创建一个平台为 `xhs` 的专用测试账号（或
+   `POST /accounts`）；以下用 `<test-account>` 表示它的名称。`GET /accounts` 可用于确认名称。
 4. 在另一个终端启动管理台：
 
    ```bash
