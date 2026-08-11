@@ -1,10 +1,12 @@
 /**
  * API client for the omni-media-agent admin console.
  *
- * Every request first tries the real backend (`API_BASE`, 5s timeout).
- * Any failure automatically falls back to the built-in mock dataset and
- * flips the global `mockMode` flag (drives the Sidebar status card and the
- * ErrorBanner).
+ * Every request tries the real backend (`API_BASE`, 5s timeout). A transport
+ * failure falls back to the built-in mock dataset and flips the global
+ * `mockMode` flag (drives the Sidebar status card and the ErrorBanner).
+ * The fallback is never permanent: each call retries the backend and clears
+ * the flag as soon as one succeeds, so a single blip cannot leave the console
+ * showing demo data for the rest of the session.
  */
 
 import type {
@@ -90,20 +92,27 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 /**
- * Run the real request; on ANY failure mark mock mode and run the mock
+ * Run the real request; on a transport failure mark mock mode and run the mock
  * implementation instead. ApiError with 4xx status (e.g. 409 conflicts from
  * approve/reject) is re-thrown — that's a business error, not a fallback case.
+ *
+ * Any answer from the backend (including a 4xx) proves it is reachable and
+ * clears mock mode, so the console recovers on its own once the API is back.
  */
 async function withFallback<T>(real: () => Promise<T>, mock: () => Promise<T>): Promise<T> {
-  if (!API_BASE || mockMode) {
+  if (!API_BASE) {
     setMockMode(true);
     return mock();
   }
   try {
     const out = await real();
+    setMockMode(false);
     return out;
   } catch (err) {
-    if (err instanceof ApiError && err.status >= 400 && err.status < 500) throw err;
+    if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+      setMockMode(false);
+      throw err;
+    }
     setMockMode(true);
     return mock();
   }

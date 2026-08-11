@@ -55,11 +55,13 @@ class OpenAICompatibleLLM:
         base_url: str | None = None,
         model: str | None = None,
         timeout: float = 60.0,
+        temperature: float | None = None,
     ) -> None:
         self._api_key = api_key
         self._base_url = (base_url or DEFAULT_BASE_URL).rstrip("/")
         self._model = model or DEFAULT_MODEL
         self._timeout = timeout
+        self._temperature = temperature
 
     def _chat(self, system: str, prompt: str) -> str:
         url = f"{self._base_url}/chat/completions"
@@ -73,11 +75,21 @@ class OpenAICompatibleLLM:
                 {"role": "system", "content": system},
                 {"role": "user", "content": prompt},
             ],
-            "temperature": 0.7,
         }
+        # 只在显式配置时下发：部分模型（如 kimi k3）只接受自己的默认温度
+        if self._temperature is not None:
+            payload["temperature"] = self._temperature
         with httpx.Client(timeout=self._timeout) as client:
             resp = client.post(url, headers=headers, json=payload)
-            resp.raise_for_status()
+            try:
+                resp.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                # 供应商把拒绝原因（模型名、参数不合法等）放在响应体里，丢掉就无从排查
+                raise httpx.HTTPStatusError(
+                    f"{exc}\nresponse body: {resp.text[:500]}",
+                    request=exc.request,
+                    response=exc.response,
+                ) from exc
             data = resp.json()
         return data["choices"][0]["message"]["content"]
 
@@ -141,6 +153,18 @@ class MockLLM:
         return seen
 
 
+def _configured_temperature() -> float | None:
+    """OMNI_LLM_TEMPERATURE 未设置时返回 None，交由供应商用自己的默认值。"""
+    raw = os.environ.get("OMNI_LLM_TEMPERATURE", "").strip()
+    if not raw:
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        logger.warning("ignoring invalid OMNI_LLM_TEMPERATURE=%r", raw)
+        return None
+
+
 def get_llm() -> LLMClient:
     """按环境变量选择 LLM 实现：有 OMNI_LLM_API_KEY → OpenAI 兼容；否则 Mock。"""
     api_key = os.environ.get("OMNI_LLM_API_KEY", "").strip()
@@ -148,6 +172,11 @@ def get_llm() -> LLMClient:
         base_url = os.environ.get("OMNI_LLM_BASE_URL", "").strip() or None
         model = os.environ.get("OMNI_LLM_MODEL", "").strip() or None
         logger.info("Using OpenAICompatibleLLM (model=%s)", model or DEFAULT_MODEL)
-        return OpenAICompatibleLLM(api_key=api_key, base_url=base_url, model=model)
+        return OpenAICompatibleLLM(
+            api_key=api_key,
+            base_url=base_url,
+            model=model,
+            temperature=_configured_temperature(),
+        )
     logger.info("OMNI_LLM_API_KEY not set, falling back to MockLLM")
     return MockLLM()

@@ -22,7 +22,7 @@ export default function ErrorBanner() {
             <CloudOff size={15} className="shrink-0" />
             <span>
               后端 API 不可达，已切换至 <span className="font-semibold">Mock 数据模式</span>
-              （数据为内置演示数据，操作不会写入真实后端）
+              （数据为内置演示数据，操作不会写入真实后端）；后端恢复后会自动切回真实数据
             </span>
           </div>
         </motion.div>

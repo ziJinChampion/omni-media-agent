@@ -33,7 +33,11 @@ const ALL_COLUMNS: ColumnDef[] = ALL_STATUSES.map((s) => ({
 /** compact mode: merge in-progress states, fold alert into failed */
 const ACTIVE_COLUMNS: ColumnDef[] = [
   { key: 'pending', label: '待处理', statuses: ['pending'] },
-  { key: 'in-progress', label: '进行中', statuses: ['researching', 'drafting', 'reviewing'] },
+  {
+    key: 'in-progress',
+    label: '进行中',
+    statuses: ['researching', 'drafting', 'reviewing', 'revise'],
+  },
   { key: 'awaiting_human', label: '待人工审核', statuses: ['awaiting_human'] },
   { key: 'publishing', label: '发布中', statuses: ['publishing'] },
   { key: 'published', label: '已发布', statuses: ['published'] },

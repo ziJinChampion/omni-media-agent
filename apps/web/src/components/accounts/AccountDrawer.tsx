@@ -77,7 +77,7 @@ function DrawerBody({
     { label: '平均耗时', value: avgMin !== null ? `${avgMin.toFixed(1)} min` : '—', tone: '#22D3EE' },
   ];
 
-  const goJobs = () => navigate(`/jobs?account=${account.name}`);
+  const goJobs = () => navigate(`/jobs?account=${encodeURIComponent(account.name)}`);
 
   return (
     <div className="px-5 pb-10 pt-5">

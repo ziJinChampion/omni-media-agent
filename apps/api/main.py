@@ -118,6 +118,45 @@ def _reconcile_xhs_state(
     return reconciled
 
 
+def _iso_utc(value: datetime | None) -> str | None:
+    """Timestamps are stored naive in UTC; publish the offset so browsers do not
+    read them as local time."""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.isoformat()
+
+
+_STATE_KEYS = ("topic", "materials", "draft", "judge", "publish_result")
+
+
+def _public_state(state: dict[str, Any]) -> dict[str, Any]:
+    """A job that failed early never wrote most of its state. Publish every
+    documented key anyway so the console never reads an absent field."""
+    public = dict(state)
+    for key in _STATE_KEYS:
+        public.setdefault(key, None)
+    if not isinstance(public["materials"], list):
+        public["materials"] = []
+    return public
+
+
+def _job_history(row: ContentJobRow) -> list[dict[str, Any]]:
+    """Status transitions are not persisted individually yet, so replay only the
+    two moments the row actually records: creation and the latest transition."""
+    history: list[dict[str, Any]] = []
+    created = _iso_utc(row.created_at)
+    if created is not None:
+        history.append(
+            {"status": JobStatus.PENDING.value, "at": created, "note": "任务创建"}
+        )
+    updated = _iso_utc(row.updated_at)
+    if updated is not None and row.status != JobStatus.PENDING.value:
+        history.append({"status": row.status, "at": updated})
+    return history
+
+
 def _job_summary(row: ContentJobRow) -> dict[str, Any]:
     return {
         "job_id": row.id,
@@ -126,8 +165,8 @@ def _job_summary(row: ContentJobRow) -> dict[str, Any]:
         "topic": row.topic,
         "error": row.error,
         "retry_count": row.retry_count,
-        "created_at": row.created_at.isoformat() if row.created_at else None,
-        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+        "created_at": _iso_utc(row.created_at),
+        "updated_at": _iso_utc(row.updated_at),
     }
 
 
@@ -267,7 +306,8 @@ def get_job(job_id: str, session: Session = Depends(get_db)) -> dict[str, Any]:
     return {
         **_job_summary(row),
         "judge": judge,
-        "state": state,
+        "state": _public_state(state),
+        "history": _job_history(row),
     }
 
 

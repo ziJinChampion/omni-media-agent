@@ -80,8 +80,8 @@ export default function Jobs() {
   const statuses = useMemo(() => parseStatuses(searchParams.get('status')), [searchParams]);
   const account = searchParams.get('account') ?? 'all';
   const view: View = searchParams.get('view') === 'board' ? 'board' : 'table';
+  const query = searchParams.get('q') ?? '';
 
-  const [query, setQuery] = useState('');
   const [drawerJob, setDrawerJob] = useState<string | null>(null);
   const [rotate, setRotate] = useState(0);
 
@@ -99,14 +99,14 @@ export default function Jobs() {
   const setStatuses = (ss: JobStatus[]) => patchParams({ status: ss.length ? ss.join(',') : null });
   const setAccount = (a: string) => patchParams({ account: a === 'all' ? null : a });
   const setView = (v: View) => patchParams({ view: v === 'table' ? null : v });
+  const setQuery = (q: string) => patchParams({ q });
 
   const resetFilters = () => {
-    patchParams({ status: null, account: null });
-    setQuery('');
+    patchParams({ status: null, account: null, q: null });
   };
 
   /* pagination resets whenever the filter set changes (derived-state pattern) */
-  const filterKey = `${searchParams.toString()}|${query}`;
+  const filterKey = searchParams.toString();
   const [pagination, setPagination] = useState({ key: filterKey, limit: JOBS_PAGE_SIZE });
   if (pagination.key !== filterKey) {
     setPagination({ key: filterKey, limit: JOBS_PAGE_SIZE });

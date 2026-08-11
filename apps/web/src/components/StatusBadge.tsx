@@ -8,9 +8,9 @@ interface Props {
   className?: string;
 }
 
-const PULSE: JobStatus[] = ['researching', 'drafting', 'reviewing'];
+const PULSE: JobStatus[] = ['researching', 'drafting', 'reviewing', 'revise'];
 
-/** Semantic badge for the 9-state job state machine (design.md color system). */
+/** Semantic badge for the 10-state job state machine (design.md color system). */
 export default function StatusBadge({ status, size = 'md', className }: Props) {
   const color = STATUS_COLORS[status];
   const label = STATUS_LABELS[status];

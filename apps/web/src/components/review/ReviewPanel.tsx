@@ -193,14 +193,20 @@ function MaterialRow({ m, onPreview }: { m: Material; onPreview: (url: string) =
 /* ------------------------------------------------------------------ */
 
 function Timeline({ job }: { job: JobDetail }) {
+  const events = job.history ?? [];
   const seen = new Map<string, number>();
+
+  if (events.length === 0) {
+    return <p className="text-[12px] text-text-muted">暂无状态事件</p>;
+  }
+
   return (
     <ol className="relative ml-1.5 space-y-3 border-l border-border-subtle pl-4">
-      {job.history.map((ev, i) => {
+      {events.map((ev, i) => {
         const n = (seen.get(ev.status) ?? 0) + 1;
         seen.set(ev.status, n);
         const revised = (ev.status === 'drafting' || ev.status === 'reviewing') && n > 1;
-        const last = i === job.history.length - 1;
+        const last = i === events.length - 1;
         const color = STATUS_COLORS[ev.status];
         return (
           <li key={`${ev.status}-${ev.at}-${i}`} className="relative">
@@ -238,6 +244,7 @@ interface Props {
  */
 export default function ReviewPanel({ job, loading }: Props) {
   const [lightbox, setLightbox] = useState<string | null>(null);
+  const materials = job?.state.materials ?? [];
 
   if (loading || !job) {
     return (
@@ -264,14 +271,14 @@ export default function ReviewPanel({ job, loading }: Props) {
         title="事实素材"
         extra={
           <span className="rounded-full border border-border-subtle px-1.5 py-px font-mono text-[9.5px] text-text-muted">
-            {job.state.materials.length}
+            {materials.length}
           </span>
         }
         stagger={0.06}
       >
-        {job.state.materials.length > 0 ? (
+        {materials.length > 0 ? (
           <ul className="space-y-2">
-            {job.state.materials.map((m, i) => (
+            {materials.map((m, i) => (
               <MaterialRow key={`${m.url}-${i}`} m={m} onPreview={setLightbox} />
             ))}
           </ul>

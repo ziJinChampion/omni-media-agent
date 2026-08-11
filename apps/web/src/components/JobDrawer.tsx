@@ -56,8 +56,9 @@ function ScoreBar({ label, value }: { label: string; value: number }) {
 }
 
 function DrawerBody({ job }: { job: JobDetail }) {
-  const reached = new Set(job.history.map((h) => h.status));
-  const images = job.state.materials.filter((m) => m.kind === 'image');
+  const history = job.history ?? [];
+  const reached = new Set(history.map((h) => h.status));
+  const images = (job.state.materials ?? []).filter((m) => m.kind === 'image');
 
   return (
     <div className="px-5 pb-24 pt-4">
@@ -88,7 +89,7 @@ function DrawerBody({ job }: { job: JobDetail }) {
       <Section title="状态机时间线">
         <ol className="relative ml-1.5 border-l border-border-subtle pl-4">
           {TIMELINE.map((st) => {
-            const ev = job.history.find((h) => h.status === st);
+            const ev = history.find((h) => h.status === st);
             const active = job.status === st;
             const color = STATUS_COLORS[st];
             const done = reached.has(st);

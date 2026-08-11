@@ -166,6 +166,38 @@ def test_trigger_and_get_job(client: TestClient) -> None:
     assert body["account_name"] == "animal-facts"
 
 
+def test_get_job_always_publishes_history_and_every_state_key(
+    client: TestClient,
+) -> None:
+    """The console renders these fields unconditionally, so they must be present
+    even for a job that failed before writing most of its state."""
+    job_id = client.post("/accounts/animal-facts/trigger").json()["job_id"]
+
+    body = client.get(f"/jobs/{job_id}").json()
+
+    assert isinstance(body["history"], list)
+    assert body["history"][0]["status"] == JobStatus.PENDING.value
+    assert all(event["at"].endswith("+00:00") for event in body["history"])
+    assert set(body["state"]) >= {
+        "topic",
+        "materials",
+        "draft",
+        "judge",
+        "publish_result",
+    }
+    assert isinstance(body["state"]["materials"], list)
+
+
+def test_job_timestamps_carry_an_explicit_utc_offset(client: TestClient) -> None:
+    """Naive timestamps get read as local time by browsers."""
+    client.post("/accounts/animal-facts/trigger")
+
+    job = client.get("/jobs").json()[0]
+
+    assert job["created_at"].endswith("+00:00")
+    assert job["updated_at"].endswith("+00:00")
+
+
 def test_trigger_unknown_account_404(client: TestClient) -> None:
     resp = client.post("/accounts/nope/trigger")
     assert resp.status_code == 404

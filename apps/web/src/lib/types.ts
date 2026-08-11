@@ -6,12 +6,13 @@ export type Platform = 'xhs' | 'douyin' | 'mock';
 
 export type Vertical = 'animal' | 'geography' | 'custom';
 
-/** 9-state job state machine */
+/** 10-state job state machine — mirrors core.models.schemas.JobStatus */
 export type JobStatus =
   | 'pending'
   | 'researching'
   | 'drafting'
   | 'reviewing'
+  | 'revise'
   | 'awaiting_human'
   | 'publishing'
   | 'published'
@@ -141,6 +142,7 @@ export const IN_PROGRESS_STATUSES: JobStatus[] = [
   'researching',
   'drafting',
   'reviewing',
+  'revise',
   'publishing',
 ];
 
@@ -149,6 +151,7 @@ export const ALL_STATUSES: JobStatus[] = [
   'researching',
   'drafting',
   'reviewing',
+  'revise',
   'awaiting_human',
   'publishing',
   'published',
@@ -161,6 +164,7 @@ export const STATUS_LABELS: Record<JobStatus, string> = {
   researching: '检索中',
   drafting: '撰稿中',
   reviewing: 'AI评审中',
+  revise: '重写中',
   awaiting_human: '待人工审核',
   publishing: '发布中',
   published: '已发布',
@@ -173,6 +177,7 @@ export const STATUS_COLORS: Record<JobStatus, string> = {
   researching: '#38BDF8',
   drafting: '#7C5CFF',
   reviewing: '#C084FC',
+  revise: '#A78BFA',
   awaiting_human: '#F59E0B',
   publishing: '#22D3EE',
   published: '#34D399',

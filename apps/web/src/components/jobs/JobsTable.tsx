@@ -267,7 +267,9 @@ export default function JobsTable({
   }
 
   return (
-    <div className="glass-panel overflow-hidden">
+    /* overflow-clip, not overflow-hidden: hidden would make this panel the sticky
+       header's scroll container and park it 64px down over the first rows */
+    <div className="glass-panel overflow-clip">
       <table className="w-full border-collapse">
         <thead className="sticky top-16 z-10">
           <tr className="bg-panel/95 backdrop-blur-xl">

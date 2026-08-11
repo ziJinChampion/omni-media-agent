@@ -156,11 +156,12 @@ def run_job(account: AccountConfig, job_id: str | None = None) -> PipelineState:
             initial_state,
             config={"configurable": {"thread_id": job_id}},
         )
-    except Exception:
-        logger.error("run_job %s failed", job_id)
+    except Exception as exc:
+        logger.exception("run_job %s failed", job_id)
         final_state = dict(initial_state)
         final_state["status"] = JobStatus.FAILED
-        final_state["error"] = "pipeline failed"
+        # 保留异常类型与摘要，否则控制台只能看到一句无法排查的 "pipeline failed"
+        final_state["error"] = f"{type(exc).__name__}: {exc}"[:500]
 
     status = final_state.get("status", JobStatus.FAILED)
     topic = final_state.get("topic", "")

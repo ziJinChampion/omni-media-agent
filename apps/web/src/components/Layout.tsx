@@ -1,5 +1,6 @@
 import { Outlet, useLocation } from 'react-router';
 import { AnimatePresence, motion } from 'framer-motion';
+import ErrorBoundary from './ErrorBoundary';
 import Sidebar from './Sidebar';
 import Topbar from './Topbar';
 
@@ -25,7 +26,9 @@ export default function Layout() {
                 exit={{ opacity: 0, y: -8 }}
                 transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
               >
-                <Outlet />
+                <ErrorBoundary key={location.pathname}>
+                  <Outlet />
+                </ErrorBoundary>
               </motion.div>
             </AnimatePresence>
           </div>
