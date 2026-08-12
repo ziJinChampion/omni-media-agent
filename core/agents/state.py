@@ -19,8 +19,8 @@ class PipelineState(TypedDict, total=False):
 
     job_id: str
     account: AccountConfig
-    topic_candidates: list[str]
-    topic: str
+    topic_candidates: list[str]  # 候选主体名
+    topic: str  # 本篇唯一的主体，如「非洲草原象」
     materials: list[Material]
     draft: DraftContent
     judge: JudgeScore

@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+import time
 from typing import Any, Protocol, runtime_checkable
 
 import httpx
@@ -18,6 +19,12 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_MODEL = "gpt-4o-mini"
+# 推理型模型带着整篇正文打分要跑很久，60s 会在 judge 环节稳定超时。
+DEFAULT_TIMEOUT = 120.0
+CHAT_ATTEMPTS = 3
+RETRY_BACKOFF_SECONDS = 2.0
+# 限流与网关抖动重试有意义；4xx（除限流外）重试多少次都是同样的拒绝。
+RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
 
 
 @runtime_checkable
@@ -54,16 +61,16 @@ class OpenAICompatibleLLM:
         api_key: str,
         base_url: str | None = None,
         model: str | None = None,
-        timeout: float = 60.0,
+        timeout: float | None = None,
         temperature: float | None = None,
     ) -> None:
         self._api_key = api_key
         self._base_url = (base_url or DEFAULT_BASE_URL).rstrip("/")
         self._model = model or DEFAULT_MODEL
-        self._timeout = timeout
+        self._timeout = timeout or DEFAULT_TIMEOUT
         self._temperature = temperature
 
-    def _chat(self, system: str, prompt: str) -> str:
+    def _post_chat(self, system: str, prompt: str) -> str:
         url = f"{self._base_url}/chat/completions"
         headers = {
             "Authorization": f"Bearer {self._api_key}",
@@ -93,10 +100,37 @@ class OpenAICompatibleLLM:
             data = resp.json()
         return data["choices"][0]["message"]["content"]
 
+    def _chat(self, system: str, prompt: str) -> str:
+        """一次问答，网络抖动与限流按指数退避重试。
+
+        整条流水线跑一趟要好几分钟，为一次读超时把 discover/research/draft
+        全部重来太贵，所以在这一层就把可恢复的失败吃掉。
+        """
+        last_error: Exception
+        for attempt in range(1, CHAT_ATTEMPTS + 1):
+            try:
+                return self._post_chat(system, prompt)
+            except httpx.TransportError as exc:  # 超时、连接中断等
+                last_error = exc
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code not in RETRYABLE_STATUS:
+                    raise
+                last_error = exc
+            if attempt < CHAT_ATTEMPTS:
+                delay = RETRY_BACKOFF_SECONDS * 2 ** (attempt - 1)
+                logger.warning(
+                    "chat attempt %d/%d failed (%s), retrying in %.0fs",
+                    attempt, CHAT_ATTEMPTS, last_error, delay,
+                )
+                time.sleep(delay)
+        logger.error("chat failed after %d attempts: %s", CHAT_ATTEMPTS, last_error)
+        raise last_error
+
     def complete(self, system: str, prompt: str) -> str:
         return self._chat(system, prompt)
 
     def complete_json(self, system: str, prompt: str) -> dict:
+        """要求 JSON 输出。这里只重试"格式不对"，传输层失败由 ``_chat`` 自己重试。"""
         json_system = system + "\n请仅输出合法的 JSON 对象，不要输出任何其他文字。"
         last_error: Exception | None = None
         for attempt in range(2):  # 首次 + 重试 1 次
@@ -165,6 +199,19 @@ def _configured_temperature() -> float | None:
         return None
 
 
+def _configured_timeout() -> float:
+    """单次请求的读超时秒数，模型越慢越需要调大。"""
+    raw = os.environ.get("OMNI_LLM_TIMEOUT", "").strip()
+    if not raw:
+        return DEFAULT_TIMEOUT
+    try:
+        timeout = float(raw)
+    except ValueError:
+        logger.warning("ignoring invalid OMNI_LLM_TIMEOUT=%r", raw)
+        return DEFAULT_TIMEOUT
+    return timeout if timeout > 0 else DEFAULT_TIMEOUT
+
+
 def get_llm() -> LLMClient:
     """按环境变量选择 LLM 实现：有 OMNI_LLM_API_KEY → OpenAI 兼容；否则 Mock。"""
     api_key = os.environ.get("OMNI_LLM_API_KEY", "").strip()
@@ -176,6 +223,7 @@ def get_llm() -> LLMClient:
             api_key=api_key,
             base_url=base_url,
             model=model,
+            timeout=_configured_timeout(),
             temperature=_configured_temperature(),
         )
     logger.info("OMNI_LLM_API_KEY not set, falling back to MockLLM")

@@ -77,6 +77,23 @@ def build_pipeline() -> Any:
     return graph.compile(checkpointer=MemorySaver())
 
 
+def _recover_state(
+    pipeline: Any, initial_state: PipelineState, job_id: str
+) -> PipelineState:
+    """异常后从检查点取回最后一次成功的节点状态。
+
+    直接退回 initial_state 会把 topic、素材、草稿全丢掉，控制台上只剩一句
+    报错，既看不出卡在哪一步，也没法拿已经写好的稿子接着人工处理。
+    """
+    try:
+        snapshot = pipeline.get_state({"configurable": {"thread_id": job_id}})
+        recovered = dict(snapshot.values)
+    except Exception as exc:
+        logger.warning("run_job %s: no checkpoint to recover from: %s", job_id, exc)
+        return dict(initial_state)
+    return recovered or dict(initial_state)
+
+
 def _serialize_state(state: PipelineState) -> str:
     """PipelineState → JSON 字符串（pydantic 模型 / 枚举自动序列化）。"""
 
@@ -158,7 +175,7 @@ def run_job(account: AccountConfig, job_id: str | None = None) -> PipelineState:
         )
     except Exception as exc:
         logger.exception("run_job %s failed", job_id)
-        final_state = dict(initial_state)
+        final_state = _recover_state(pipeline, initial_state, job_id)
         final_state["status"] = JobStatus.FAILED
         # 保留异常类型与摘要，否则控制台只能看到一句无法排查的 "pipeline failed"
         final_state["error"] = f"{type(exc).__name__}: {exc}"[:500]
