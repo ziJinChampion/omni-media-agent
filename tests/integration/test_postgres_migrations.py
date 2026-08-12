@@ -111,17 +111,25 @@ def test_alembic_upgrade_creates_xhs_mvp_schema() -> None:
             "publish_records",
             "account_credentials",
             "interactive_logins",
+            "job_status_events",
         } <= set(inspector.get_table_names(schema=schema_name))
         assert {"publish_claim_token", "publish_claimed_at"} <= {
             column["name"]
             for column in inspector.get_columns("content_jobs", schema=schema_name)
         }
-        assert "uq_publish_records_job_id" in {
+        # One publish record per job is the invariant; which index carries it has
+        # changed once already, so assert the guarantee rather than a name.
+        publish_indexes = inspector.get_indexes("publish_records", schema=schema_name)
+        assert [
             index["name"]
-            for index in inspector.get_indexes(
-                "publish_records", schema=schema_name
-            )
-        }
+            for index in publish_indexes
+            if index["unique"] and index["column_names"] == ["job_id"]
+        ] == ["ix_publish_records_job_id"]
+        assert [
+            index["name"]
+            for index in publish_indexes
+            if index["column_names"] == ["job_id"]
+        ] == ["ix_publish_records_job_id"]
         assert "uq_interactive_logins_active_account" in {
             index["name"]
             for index in inspector.get_indexes(
@@ -140,7 +148,7 @@ def test_alembic_upgrade_creates_xhs_mvp_schema() -> None:
                     f'SELECT version_num FROM "{schema_name}".alembic_version'
                 )
             ).scalar_one()
-            assert head == "20260811_0007"
+            assert head == "20260812_0009"
     finally:
         try:
             if schema_created:

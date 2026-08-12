@@ -22,6 +22,7 @@ from core.agents.nodes import (
     node_research,
     node_revise,
 )
+from core.agents.progress import JobProgressRecorder
 from core.agents.state import PipelineState
 from core.models.db import get_session, init_db
 from core.models.entities import ContentJobRow, PublishRecordRow, ensure_publish_record
@@ -34,6 +35,19 @@ from core.models.schemas import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Several nodes share one JobStatus, so the node label is what tells an operator
+# which stage a job is actually sitting in.
+_STAGE_NOTES: dict[str, str] = {
+    "discover": "选题发现",
+    "dedup": "选题去重",
+    "research": "资料检索",
+    "collect_images": "配图收集",
+    "draft": "初稿生成",
+    "judge": "AI 审稿",
+    "revise": "稿件修订",
+    "publish": "平台发布",
+}
 
 
 def _route_after_judge(state: PipelineState) -> str:
@@ -78,11 +92,11 @@ def build_pipeline() -> Any:
 
 
 def _recover_state(
-    pipeline: Any, initial_state: PipelineState, job_id: str
+    pipeline: Any, fallback: PipelineState, job_id: str
 ) -> PipelineState:
-    """异常后从检查点取回最后一次成功的节点状态。
+    """从检查点取回最后一次成功的节点状态。
 
-    直接退回 initial_state 会把 topic、素材、草稿全丢掉，控制台上只剩一句
+    直接退回起始状态会把 topic、素材、草稿全丢掉，控制台上只剩一句
     报错，既看不出卡在哪一步，也没法拿已经写好的稿子接着人工处理。
     """
     try:
@@ -90,8 +104,8 @@ def _recover_state(
         recovered = dict(snapshot.values)
     except Exception as exc:
         logger.warning("run_job %s: no checkpoint to recover from: %s", job_id, exc)
-        return dict(initial_state)
-    return recovered or dict(initial_state)
+        return dict(fallback)
+    return recovered or dict(fallback)
 
 
 def _serialize_state(state: PipelineState) -> str:
@@ -167,15 +181,36 @@ def run_job(account: AccountConfig, job_id: str | None = None) -> PipelineState:
         "error": None,
     }
 
+    # Resolve the module-level factory so tests redirecting graph.get_session
+    # also redirect progress writes.
+    recorder = JobProgressRecorder(job_id, session_factory=get_session)
+    recorder.record(JobStatus.PENDING, note="任务创建")
+
     pipeline = build_pipeline()
+    # Streaming per node instead of a single invoke is what lets the console see
+    # a running job move; invoke only surfaces the state once everything is done.
+    reached: PipelineState = dict(initial_state)
     try:
-        final_state: PipelineState = pipeline.invoke(
+        for chunk in pipeline.stream(
             initial_state,
             config={"configurable": {"thread_id": job_id}},
-        )
+            stream_mode="updates",
+        ):
+            for node, update in chunk.items():
+                if node.startswith("__") or not isinstance(update, dict):
+                    continue
+                reached.update(update)
+                node_status = update.get("status")
+                if node_status is not None:
+                    recorder.record(
+                        node_status,
+                        note=_STAGE_NOTES.get(node, node),
+                        error=update.get("error"),
+                    )
+        final_state = _recover_state(pipeline, reached, job_id)
     except Exception as exc:
         logger.exception("run_job %s failed", job_id)
-        final_state = _recover_state(pipeline, initial_state, job_id)
+        final_state = _recover_state(pipeline, reached, job_id)
         final_state["status"] = JobStatus.FAILED
         # 保留异常类型与摘要，否则控制台只能看到一句无法排查的 "pipeline failed"
         final_state["error"] = f"{type(exc).__name__}: {exc}"[:500]
@@ -237,5 +272,6 @@ def run_job(account: AccountConfig, job_id: str | None = None) -> PipelineState:
             )
         session.commit()
 
+    recorder.record(status, error=error)
     logger.info("run_job %s finished with status=%s", job_id, status)
     return final_state

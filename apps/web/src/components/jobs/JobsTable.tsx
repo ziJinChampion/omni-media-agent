@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { motion } from 'framer-motion';
-import { Copy } from 'lucide-react';
+import { Copy, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
-import type { JobSummary, Platform } from '@/lib/types';
+import { useRetryJob } from '@/lib/hooks';
+import { isRetryable, type JobSummary, type Platform } from '@/lib/types';
 import AccountAvatar from '@/components/AccountAvatar';
 import EmptyState from '@/components/EmptyState';
 import StatusBadge from '@/components/StatusBadge';
@@ -61,6 +62,21 @@ interface RowProps {
 function JobRow({ job, index, fresh, platformOf, onOpen }: RowProps) {
   const navigate = useNavigate();
   const [copied, setCopied] = useState(false);
+  const retry = useRetryJob();
+
+  const doRetry = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    retry.mutate(job.job_id, {
+      onSuccess: (updated) => {
+        if (updated.status === 'published') {
+          toast.success('重新发布成功', { description: `job_id: ${job.job_id}` });
+        } else {
+          toast.error('重新发布未成功', { description: updated.error ?? updated.status });
+        }
+      },
+      onError: (err) => toast.error('重试失败', { description: err.message }),
+    });
+  };
 
   const copyId = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -168,6 +184,17 @@ function JobRow({ job, index, fresh, platformOf, onOpen }: RowProps) {
               className="rounded-[8px] border border-status-awaiting/40 bg-status-awaiting/10 px-2.5 py-1 text-[11px] font-medium text-status-awaiting transition-all hover:bg-status-awaiting/20 hover:shadow-glow-amber"
             >
               审核
+            </button>
+          )}
+          {isRetryable(job.status) && (
+            <button
+              onClick={doRetry}
+              disabled={retry.isPending}
+              title="用已生成的草稿重新发布"
+              className="flex items-center gap-1 rounded-[8px] border border-accent-cyan/40 bg-accent-cyan/10 px-2.5 py-1 text-[11px] font-medium text-accent-cyan transition-all hover:bg-accent-cyan/20 disabled:opacity-50"
+            >
+              <RefreshCw size={10} className={cn(retry.isPending && 'animate-spin')} />
+              重试
             </button>
           )}
           <button

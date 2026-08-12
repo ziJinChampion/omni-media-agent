@@ -502,6 +502,36 @@ export async function mockRejectJob(jobId: string, reason?: string): Promise<Job
   return toSummary(job);
 }
 
+export async function mockRetryJob(jobId: string): Promise<JobSummary> {
+  await latency();
+  const job = store.find((j) => j.job_id === jobId);
+  if (!job) throw new MockApiError(404, `job not found: ${jobId}`);
+  if (job.status === 'alert') {
+    throw new MockApiError(
+      409,
+      `job ${jobId} ended with an unknown publish result; check the creator console for a live post before retrying`,
+    );
+  }
+  if (job.status !== 'failed') {
+    throw new MockApiError(409, `job ${jobId} is ${job.status}, expected failed`);
+  }
+  if (!job.state.draft) {
+    throw new MockApiError(409, `job ${jobId} has no draft to republish; trigger a new job instead`);
+  }
+  const now = new Date().toISOString();
+  job.retry_count += 1;
+  job.error = null;
+  job.status = 'publishing';
+  job.updated_at = now;
+  job.history.push({
+    status: 'publishing',
+    at: now,
+    note: `人工重试发布（第 ${job.retry_count} 次）`,
+  });
+  advance(job, 'published');
+  return toSummary(job);
+}
+
 /** reset the store (tests / hot reload) */
 export function __resetMockStore() {
   store = seeds();

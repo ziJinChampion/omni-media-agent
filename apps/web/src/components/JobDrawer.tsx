@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Check, ExternalLink, FileText, Images, X } from 'lucide-react';
+import { Check, ExternalLink, FileText, Images, RefreshCw, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
-import { useApproveJob, useJobDetail, useRejectJob } from '@/lib/hooks';
-import { STATUS_COLORS, STATUS_LABELS, type JobDetail, type JobStatus } from '@/lib/types';
+import { useApproveJob, useJobDetail, useRejectJob, useRetryJob } from '@/lib/hooks';
+import { isRetryable, STATUS_COLORS, STATUS_LABELS, type JobDetail } from '@/lib/types';
 import StatusBadge from './StatusBadge';
 import { RejectModal } from './Modals';
 
@@ -16,8 +16,6 @@ interface Props {
   onApproved?: (jobId: string) => void;
   onRejected?: (jobId: string) => void;
 }
-
-const TIMELINE: JobStatus[] = ['pending', 'researching', 'drafting', 'reviewing', 'awaiting_human', 'publishing', 'published'];
 
 function fmtTime(iso: string) {
   const d = new Date(iso);
@@ -57,8 +55,8 @@ function ScoreBar({ label, value }: { label: string; value: number }) {
 
 function DrawerBody({ job }: { job: JobDetail }) {
   const history = job.history ?? [];
-  const reached = new Set(history.map((h) => h.status));
   const images = (job.state.materials ?? []).filter((m) => m.kind === 'image');
+  const lastIndex = history.length - 1;
 
   return (
     <div className="px-5 pb-24 pt-4">
@@ -85,34 +83,48 @@ function DrawerBody({ job }: { job: JobDetail }) {
         </div>
       )}
 
-      {/* status machine timeline */}
+      {/* status machine timeline — every transition the backend recorded */}
       <Section title="状态机时间线">
-        <ol className="relative ml-1.5 border-l border-border-subtle pl-4">
-          {TIMELINE.map((st) => {
-            const ev = history.find((h) => h.status === st);
-            const active = job.status === st;
-            const color = STATUS_COLORS[st];
-            const done = reached.has(st);
-            return (
-              <li key={st} className="relative flex items-center justify-between py-1.5">
-                <span
-                  className="absolute -left-[21.5px] h-2.5 w-2.5 rounded-full border-2"
-                  style={{
-                    borderColor: done ? color : 'rgba(255,255,255,0.15)',
-                    background: done ? color : 'transparent',
-                    boxShadow: active ? `0 0 10px ${color}` : undefined,
-                  }}
-                />
-                <span className={cn('text-[12.5px]', done ? 'text-text-primary' : 'text-text-muted')}>
-                  {STATUS_LABELS[st]}
-                </span>
-                <span className="font-mono text-[10.5px] text-text-muted tabular-nums">
-                  {ev ? fmtTime(ev.at) : '—'}
-                </span>
-              </li>
-            );
-          })}
-        </ol>
+        {history.length === 0 ? (
+          <p className="text-[12px] text-text-muted">暂无状态记录</p>
+        ) : (
+          <ol className="relative ml-1.5 border-l border-border-subtle pl-4">
+            {history.map((ev, i) => {
+              const color = STATUS_COLORS[ev.status];
+              const current = i === lastIndex;
+              return (
+                <li key={`${ev.at}-${i}`} className="relative py-1.5">
+                  <span
+                    className="absolute -left-[21.5px] top-[9px] h-2.5 w-2.5 rounded-full border-2"
+                    style={{
+                      borderColor: color,
+                      background: color,
+                      boxShadow: current ? `0 0 10px ${color}` : undefined,
+                    }}
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12.5px] text-text-primary">
+                      {ev.note ?? STATUS_LABELS[ev.status]}
+                    </span>
+                    <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-text-muted">
+                      {fmtTime(ev.at)}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 flex items-center gap-1.5">
+                    <span className="text-[10.5px]" style={{ color }}>
+                      {STATUS_LABELS[ev.status]}
+                    </span>
+                    {ev.error && (
+                      <span className="truncate text-[10.5px] text-status-failed/90" title={ev.error}>
+                        {ev.error}
+                      </span>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        )}
       </Section>
 
       {/* materials gallery */}
@@ -211,6 +223,7 @@ export default function JobDrawer({ jobId, onClose, onApproved, onRejected }: Pr
   const { data: job, isLoading } = useJobDetail(jobId);
   const approve = useApproveJob();
   const reject = useRejectJob();
+  const retry = useRetryJob();
   const [rejectOpen, setRejectOpen] = useState(false);
 
   const doApprove = () => {
@@ -221,6 +234,20 @@ export default function JobDrawer({ jobId, onClose, onApproved, onRejected }: Pr
         onApproved?.(jobId);
       },
       onError: (e) => toast.error('操作失败', { description: e.message }),
+    });
+  };
+
+  const doRetry = () => {
+    if (!jobId) return;
+    retry.mutate(jobId, {
+      onSuccess: (job) => {
+        if (job.status === 'published') {
+          toast.success('重新发布成功', { description: `job_id: ${jobId}` });
+        } else {
+          toast.error('重新发布未成功', { description: job.error ?? job.status });
+        }
+      },
+      onError: (e) => toast.error('重试失败', { description: e.message }),
     });
   };
 
@@ -298,6 +325,22 @@ export default function JobDrawer({ jobId, onClose, onApproved, onRejected }: Pr
                     className="btn-primary-gradient rounded-[10px] px-4 py-2 text-[13px] font-medium text-white transition-transform hover:scale-[1.02] active:scale-[0.97] disabled:opacity-50"
                   >
                     {approve.isPending ? '提交中…' : '通过并发布 (A)'}
+                  </button>
+                </div>
+              )}
+
+              {job && isRetryable(job.status) && (
+                <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2.5 border-t border-border-subtle bg-elevated/95 px-5 py-3.5 backdrop-blur">
+                  <span className="text-[11.5px] text-text-muted">
+                    {job.state.draft ? '用已生成的草稿重新发布一次' : '该工单没有草稿，请重新触发任务'}
+                  </span>
+                  <button
+                    onClick={doRetry}
+                    disabled={retry.isPending || !job.state.draft}
+                    className="flex items-center gap-1.5 rounded-[10px] border border-accent-cyan/40 bg-accent-cyan/10 px-4 py-2 text-[13px] font-medium text-accent-cyan transition-transform hover:scale-[1.02] active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <RefreshCw size={13} className={cn(retry.isPending && 'animate-spin')} />
+                    {retry.isPending ? '重新发布中…' : '重新发布'}
                   </button>
                 </div>
               )}

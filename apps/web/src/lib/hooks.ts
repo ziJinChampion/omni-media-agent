@@ -1,6 +1,9 @@
 /**
  * React Query hooks — the single data entry point for all pages.
- * 10s polling everywhere so the console feels live.
+ *
+ * Job queries poll every 2s while anything is still moving and fall back to 10s
+ * once everything has settled, so a running pipeline reads as live without
+ * hammering the API for a board full of finished jobs.
  */
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -18,12 +21,14 @@ import {
   getXhsLogin,
   isMockMode,
   rejectJob,
+  retryJob,
   saveCredentials,
   startXhsLogin,
   subscribeMockMode,
   triggerAccount,
   updateAccountLanguage,
 } from './api';
+import { LIVE_STATUSES } from './types';
 import type {
   AccountConfig,
   AccountCreateRequest,
@@ -34,6 +39,14 @@ import type {
 } from './types';
 
 export const REFETCH_INTERVAL = 10_000;
+/** cadence while at least one job can still advance on its own */
+export const LIVE_REFETCH_INTERVAL = 2_000;
+
+function intervalFor(statuses: JobStatus[]): number {
+  return statuses.some((s) => LIVE_STATUSES.includes(s))
+    ? LIVE_REFETCH_INTERVAL
+    : REFETCH_INTERVAL;
+}
 
 export const queryKeys = {
   health: ['health'] as const,
@@ -114,7 +127,8 @@ export function useJobs(filters?: JobsFilter) {
   return useQuery({
     queryKey: queryKeys.jobs(filters),
     queryFn: () => getJobs(filters),
-    refetchInterval: REFETCH_INTERVAL,
+    refetchInterval: (query) =>
+      intervalFor((query.state.data ?? []).map((job) => job.status)),
     retry: 1,
   });
 }
@@ -124,7 +138,10 @@ export function useJobDetail(jobId: string | null | undefined) {
     queryKey: queryKeys.job(jobId ?? ''),
     queryFn: () => getJob(jobId as string),
     enabled: !!jobId,
-    refetchInterval: REFETCH_INTERVAL,
+    refetchInterval: (query) => {
+      const status = query.state.data?.status;
+      return intervalFor(status ? [status] : []);
+    },
     retry: 1,
   });
 }
@@ -200,6 +217,14 @@ export function useRejectJob() {
   const invalidate = useInvalidateJobs();
   return useMutation({
     mutationFn: ({ jobId, reason }: { jobId: string; reason?: string }) => rejectJob(jobId, reason),
+    onSuccess: invalidate,
+  });
+}
+
+export function useRetryJob() {
+  const invalidate = useInvalidateJobs();
+  return useMutation({
+    mutationFn: (jobId: string) => retryJob(jobId),
     onSuccess: invalidate,
   });
 }

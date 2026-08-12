@@ -22,7 +22,12 @@ from core.agents.graph import run_job
 from core.agents.nodes import node_publish
 from core.config import get_settings
 from core.models.db import init_db
-from core.models.entities import ContentJobRow, PublishRecordRow, ensure_publish_record
+from core.models.entities import (
+    ContentJobRow,
+    JobStatusEventRow,
+    PublishRecordRow,
+    ensure_publish_record,
+)
 from core.models.schemas import (
     AccountConfig,
     DraftContent,
@@ -35,6 +40,7 @@ from core.models.schemas import (
     PublishResult,
     Vertical,
 )
+from core.publishers.base import get_adapter
 
 from apps.api import account_credentials
 from apps.api.deps import get_db
@@ -143,9 +149,9 @@ def _public_state(state: dict[str, Any]) -> dict[str, Any]:
     return public
 
 
-def _job_history(row: ContentJobRow) -> list[dict[str, Any]]:
-    """Status transitions are not persisted individually yet, so replay only the
-    two moments the row actually records: creation and the latest transition."""
+def _legacy_job_history(row: ContentJobRow) -> list[dict[str, Any]]:
+    """Replay what a job predating job_status_events can still prove: its
+    creation and its latest transition."""
     history: list[dict[str, Any]] = []
     created = _iso_utc(row.created_at)
     if created is not None:
@@ -156,6 +162,44 @@ def _job_history(row: ContentJobRow) -> list[dict[str, Any]]:
     if updated is not None and row.status != JobStatus.PENDING.value:
         history.append({"status": row.status, "at": updated})
     return history
+
+
+def _job_history(session: Session, row: ContentJobRow) -> list[dict[str, Any]]:
+    events = session.scalars(
+        select(JobStatusEventRow)
+        .where(JobStatusEventRow.job_id == row.id)
+        .order_by(JobStatusEventRow.id)
+    ).all()
+    if not events:
+        return _legacy_job_history(row)
+    return [
+        {
+            "status": event.status,
+            "at": _iso_utc(event.created_at),
+            "note": event.note,
+            "error": event.error,
+        }
+        for event in events
+    ]
+
+
+def _record_event(
+    session: Session,
+    row: ContentJobRow,
+    *,
+    note: str | None = None,
+    error: str | None = None,
+) -> None:
+    """Append the row's current status to its transition log."""
+    session.add(
+        JobStatusEventRow(
+            job_id=row.id,
+            status=row.status,
+            note=note,
+            error=error if error is not None else row.error,
+            created_at=datetime.now(timezone.utc),
+        )
+    )
 
 
 def _job_summary(row: ContentJobRow) -> dict[str, Any]:
@@ -327,16 +371,14 @@ def get_job(job_id: str, session: Session = Depends(get_db)) -> dict[str, Any]:
         **_job_summary(row),
         "judge": judge,
         "state": _public_state(state),
-        "history": _job_history(row),
+        "history": _job_history(session, row),
     }
 
 
-@app.post("/jobs/{job_id}/approve")
-def approve_job(job_id: str, session: Session = Depends(get_db)) -> dict[str, Any]:
-    """Human approval: re-run the publish node for an AWAITING_HUMAN job."""
-    row = _get_job_or_404(session, job_id)
-    _require_awaiting_human(row)
-
+def _publish_job(
+    session: Session, row: ContentJobRow, *, note: str
+) -> dict[str, Any]:
+    """Run the publish node for one job and persist whatever it produced."""
     state = _rehydrate_state(json.loads(row.state_json)) if row.state_json else {}
     state.setdefault("job_id", row.id)
     try:
@@ -345,6 +387,7 @@ def approve_job(job_id: str, session: Session = Depends(get_db)) -> dict[str, An
         row.status = JobStatus.FAILED.value
         row.error = "publish failed"
         row.updated_at = datetime.now(timezone.utc)
+        _record_event(session, row, note=note)
         session.commit()
         raise HTTPException(status_code=422, detail=row.error) from None
     state.update(update)
@@ -393,8 +436,17 @@ def approve_job(job_id: str, session: Session = Depends(get_db)) -> dict[str, An
         state = _reconcile_xhs_state(state, row, session)
     row.state_json = _dump_state(state)
     row.updated_at = datetime.now(timezone.utc)
+    _record_event(session, row, note=note)
     session.commit()
     return {**_job_summary(row), "publish_result": update.get("publish_result")}
+
+
+@app.post("/jobs/{job_id}/approve")
+def approve_job(job_id: str, session: Session = Depends(get_db)) -> dict[str, Any]:
+    """Human approval: re-run the publish node for an AWAITING_HUMAN job."""
+    row = _get_job_or_404(session, job_id)
+    _require_awaiting_human(row)
+    return _publish_job(session, row, note="人工通过")
 
 
 @app.post("/jobs/{job_id}/reject")
@@ -404,5 +456,85 @@ def reject_job(job_id: str, session: Session = Depends(get_db)) -> dict[str, Any
     row.status = JobStatus.FAILED.value
     row.error = "rejected by human"
     row.updated_at = datetime.now(timezone.utc)
+    _record_event(session, row, note="人工拒绝")
     session.commit()
     return _job_summary(row)
+
+
+def _require_retryable(session: Session, row: ContentJobRow) -> None:
+    """A retry must never be able to post the same draft twice."""
+    published = session.scalar(
+        select(PublishRecordRow).where(PublishRecordRow.job_id == row.id)
+    )
+    if published is not None:
+        raise HTTPException(
+            status_code=409, detail=f"job {row.id} has already been published"
+        )
+    if row.status == JobStatus.ALERT.value:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"job {row.id} ended with an unknown publish result; check the "
+                "creator console for a live post before retrying"
+            ),
+        )
+    if row.status != JobStatus.FAILED.value:
+        raise HTTPException(
+            status_code=409,
+            detail=f"job {row.id} is {row.status}, expected {JobStatus.FAILED.value}",
+        )
+
+
+def _require_platform_session(state: dict[str, Any]) -> None:
+    """Fail a retry early when the account has no session to publish with.
+
+    Retrying straight into a second session-expired failure tells the operator
+    nothing; naming the account that needs a login does.
+    """
+    account = state.get("account")
+    if isinstance(account, dict):
+        account = AccountConfig.model_validate(account)
+    if account is None or account.platform is not Platform.XHS:
+        return
+    try:
+        healthy = get_adapter(Platform.XHS, account.name).check_session()
+    except Exception:
+        healthy = False
+    if not healthy:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"account {account.name} has no valid XHS session; sign in again "
+                "before retrying"
+            ),
+        )
+
+
+@app.post("/jobs/{job_id}/retry")
+def retry_job(job_id: str, session: Session = Depends(get_db)) -> dict[str, Any]:
+    """Republish a failed job from the draft it already produced."""
+    row = _get_job_or_404(session, job_id)
+    _require_retryable(session, row)
+
+    state = json.loads(row.state_json) if row.state_json else {}
+    if not state.get("draft"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"job {job_id} has no draft to republish; trigger a new job instead",
+        )
+    _require_platform_session(state)
+
+    row.status = JobStatus.PUBLISHING.value
+    row.error = None
+    row.retry_count += 1
+    # The previous attempt may have died holding a claim; a retry is the operator
+    # declaring that claim dead.
+    row.publish_claim_token = None
+    row.publish_claimed_at = None
+    row.updated_at = datetime.now(timezone.utc)
+    _record_event(session, row, note=f"人工重试发布（第 {row.retry_count} 次）")
+    # The adapter claims the job on its own connection, so the reset has to be
+    # committed before the publish node runs.
+    session.commit()
+
+    return _publish_job(session, row, note="重试发布")

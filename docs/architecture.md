@@ -26,6 +26,10 @@ ContentJob（内容工单，一次"选题→发布"的完整执行）
 ├── judge_score（准确性/吸引力/合规 三项评分 + 评语）
 └── publish_result（平台、时间、回执、失败原因）
 
+JobStatusEvent（状态流水，append-only）
+├── job_id, status, note（阶段名）, error
+└── created_at
+
 PublishRecord（发布记录 & 互动数据回流）
 ├── job_id, platform_post_id, published_at
 └── metrics: likes / collects / comments / shares（定时抓取回流）
@@ -50,7 +54,7 @@ discover(选题) → dedup(去重) → research(资料检索)
 4. **collect_images 图片**：先按选题检索图片外链（Tavily `include_images`，只收 https），不足目标数量（默认 4，`OMNI_IMAGE_TARGET_COUNT`，上限 9）时用 GPT Image（默认 `gpt-image-2`）补齐，并记录来源与授权信息（检索图 `license=unknown`，生成图 `license=ai-generated`）。生图接口只返回 base64，字节流写入对象存储（本地 MinIO）后才带着 URL 进流水线；未配 `OMNI_IMAGE_API_KEY` 或未配存储时只用检索结果，不阻断流水线。
 5. **draft 生成**：按账号风格模板生成（标题 ≤ 20 字带钩子并点出主体、正文分段、3-6 个标签、配图顺序）。正文体裁固定为单主体趣味科普：悬念开头 → 一段基本信息（垂类决定要交代哪些方面）→ 3-5 条具体到能转述的冷知识 → 结尾互动提问；要求口语化打比方，禁止论文腔与堆学名。成稿语言由账号的 `language` 决定（默认 `zh`）：discover/research/collect_images 不做语言过滤（外文信息源常常更全），但标题、正文、标签必须统一为该语言，外文写法不得直接用作标题或标签。
 6. **judge 审核**：LLM-as-Judge 三维度打分（事实准确性 vs 检索资料、平台风格契合度、合规风险词），任一维度低于阈值进入 revise，最多重写 2 次，仍不合格转人工。打分调不通（超时、限流、JSON 不成形）时不丢稿也不放行，一律转人工并把原因写进 `error`。风格维度同时卡主体聚焦（跑题或并列多个主体直接打回）、基本信息是否交代、冷知识是否具体、是否口语化；语言与账号 `language` 不一致的稿子同样按风格不合格打回。
-7. **publish 发布**：调用对应平台 adapter；失败按指数退避重试，连续失败触发账号风控告警。
+7. **publish 发布**：调用对应平台 adapter。发布不自动重试——小红书提交结果不确定时重试会重复发帖，因此未知结果一律转 ALERT 等人工确认；确定失败（如登录态过期）由人工在控制台重发，见 §4。
 
 ## 4. ContentJob 状态机
 
@@ -59,8 +63,12 @@ PENDING → RESEARCHING → DRAFTING → REVIEWING
    → REVISE（回 DRAFTING）
    → AWAITING_HUMAN（开启人工审核时）
    → PUBLISHING → PUBLISHED
-   → FAILED（任意节点失败，带 retry_count，超限后 ALERT）
+   → FAILED（任意节点失败）/ ALERT（发布结果未知，需人工确认）
 ```
+
+**状态实时可见**：流水线按节点流式执行（`pipeline.stream`），每个节点产出的状态立刻写回 `content_jobs.status`，并向 `job_status_events` 追加一条带阶段名（选题发现 / 资料检索 / 初稿生成 …）的记录。控制台因此能看到工单当前真正卡在哪一步，而不是等整条流水线跑完才从 PENDING 跳到终态；`GET /jobs/{id}` 的 `history` 就是这张表。已被发布 adapter 认领（`publish_claim_token`）或已进入终态的工单不接受流水线侧改写，避免竞争中的落败 worker 覆盖权威结果。
+
+**失败重试**：`POST /jobs/{id}/retry` 用工单已生成的草稿重新发布一次，`retry_count` 累加。只有 FAILED 可重试；已有 `publish_records` 的工单、以及 ALERT（帖子可能已发出去）一律拒绝。小红书账号在重试前先校验登录态，登录态失效时直接返回 409 提示先扫码登录，不白跑一次浏览器。
 
 节点抛异常时从 LangGraph 检查点取回最后一次成功的状态再落库，主体、素材、草稿不会随异常一起丢掉。LLM 调用本身在客户端层面重试：读超时、连接中断与 429/5xx 按指数退避重试 3 次（`OMNI_LLM_TIMEOUT` 调单次超时，默认 120 秒），4xx 拒绝不重试。
 

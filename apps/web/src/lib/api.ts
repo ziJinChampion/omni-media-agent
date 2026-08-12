@@ -30,6 +30,7 @@ import {
   mockGetJob,
   mockGetJobs,
   mockRejectJob,
+  mockRetryJob,
   mockTriggerAccount,
   mockUpdateAccountLanguage,
 } from './mock-data';
@@ -198,6 +199,14 @@ export function rejectJob(jobId: string, reason?: string): Promise<JobSummary> {
         body: JSON.stringify(reason ? { reason } : {}),
       }),
     () => mockRejectJob(jobId, reason),
+  );
+}
+
+/** Republish a failed job from the draft it already produced. */
+export function retryJob(jobId: string): Promise<JobSummary> {
+  return withFallback(
+    () => request(`/jobs/${encodeURIComponent(jobId)}/retry`, { method: 'POST' }),
+    () => mockRetryJob(jobId),
   );
 }
 

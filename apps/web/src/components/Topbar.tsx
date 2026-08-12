@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { Search } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { useHealth, useJobs, useMockMode } from '@/lib/hooks';
+import { LIVE_REFETCH_INTERVAL, REFETCH_INTERVAL, useHealth, useJobs, useMockMode } from '@/lib/hooks';
+import { LIVE_STATUSES } from '@/lib/types';
 import StatusBadge from './StatusBadge';
 
 const TITLES: Record<string, { title: string; crumb: string }> = {
@@ -21,17 +22,34 @@ function useClock() {
   return now;
 }
 
-/** 10s countdown ring synced with the polling cadence */
+/**
+ * Countdown to the next job refetch, measured from the last one that actually
+ * landed. The cadence tracks the same rule the query uses: 2s while a job can
+ * still move on its own, 10s once everything has settled.
+ */
 function RefreshRing() {
-  const [p, setP] = useState(0);
+  const { data: jobs, dataUpdatedAt, isFetching } = useJobs({ limit: 60 });
+  const interval = (jobs ?? []).some((job) => LIVE_STATUSES.includes(job.status))
+    ? LIVE_REFETCH_INTERVAL
+    : REFETCH_INTERVAL;
+
+  const [remaining, setRemaining] = useState(interval);
   useEffect(() => {
-    const t = setInterval(() => setP((Date.now() % 10_000) / 10_000), 200);
+    const tick = () =>
+      setRemaining(Math.max(0, interval - (Date.now() - (dataUpdatedAt || Date.now()))));
+    tick();
+    const t = setInterval(tick, 200);
     return () => clearInterval(t);
-  }, []);
+  }, [interval, dataUpdatedAt]);
+
+  const p = 1 - remaining / interval;
   const r = 8;
   const c = 2 * Math.PI * r;
   return (
-    <div className="relative flex h-6 w-6 items-center justify-center" title="距下次自动刷新">
+    <div
+      className="relative flex h-6 w-6 items-center justify-center"
+      title={`距下次自动刷新（每 ${interval / 1000} 秒）`}
+    >
       <svg width="24" height="24" viewBox="0 0 24 24" className="-rotate-90">
         <circle cx="12" cy="12" r={r} fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="2" />
         <circle
@@ -42,7 +60,7 @@ function RefreshRing() {
         />
       </svg>
       <span className="absolute font-mono text-[8px] text-text-muted tabular-nums">
-        {Math.max(1, Math.ceil(10 - p * 10))}
+        {isFetching ? '·' : Math.max(1, Math.ceil(remaining / 1000))}
       </span>
     </div>
   );

@@ -56,6 +56,26 @@ class ContentJobRow(Base):
     )
 
 
+class JobStatusEventRow(Base):
+    """One durable status transition of a job.
+
+    ``content_jobs`` only keeps the latest status, so without this append-only
+    log the console can never show where a job actually spent its time or why
+    it moved on.
+    """
+
+    __tablename__ = "job_status_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    job_id: Mapped[str] = mapped_column(
+        ForeignKey("content_jobs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(nullable=False, default=_utcnow)
+
+
 class PublishRecordRow(Base):
     __tablename__ = "publish_records"
 

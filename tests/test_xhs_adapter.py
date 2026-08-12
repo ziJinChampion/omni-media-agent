@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from cryptography.fernet import Fernet
+from fastapi import HTTPException
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import sessionmaker
 
@@ -29,6 +30,7 @@ from core.models.schemas import (
     JobStatus,
     Platform,
     PublishResult,
+    SessionStatus,
     Vertical,
 )
 from core.publishers import xhs
@@ -635,7 +637,7 @@ def test_run_job_reconciles_loser_state_to_authoritative_xhs_outcome(
     )
 
     class LosingPipeline:
-        def invoke(self, initial_state, config):
+        def stream(self, initial_state, config, stream_mode):
             with session_factory() as winner_session:
                 winner = winner_session.get(ContentJobRow, initial_state["job_id"])
                 winner.status = winner_status.value
@@ -651,11 +653,10 @@ def test_run_job_reconciles_loser_state_to_authoritative_xhs_outcome(
                         )
                     )
                 winner_session.commit()
-            return {
-                **initial_state,
-                "status": JobStatus.ALERT,
-                "error": "loser unknown",
-            }
+            yield {"publish": {"status": JobStatus.ALERT, "error": "loser unknown"}}
+
+        def get_state(self, config):
+            raise RuntimeError("this pipeline double keeps no checkpoint")
 
     monkeypatch.setattr(graph, "get_session", session_factory)
     monkeypatch.setattr(graph, "init_db", lambda: None)
@@ -673,6 +674,81 @@ def test_run_job_reconciles_loser_state_to_authoritative_xhs_outcome(
         assert state_after["publish_result"]["platform_post_id"] == winner_post_id
     else:
         assert "publish_result" not in state_after
+
+
+def _seed_failed_xhs_job(session_factory, job_id: str) -> None:
+    account = AccountConfig(
+        name="xhs-a",
+        platform=Platform.XHS,
+        vertical=Vertical.CUSTOM,
+        keywords=["cats"],
+        cron="0 9 * * *",
+    )
+    state = {
+        "job_id": job_id,
+        "account": account.model_dump(mode="json"),
+        "draft": _draft().model_dump(mode="json"),
+    }
+    with session_factory() as session:
+        session.add(
+            ContentJobRow(
+                id=job_id,
+                account_name="xhs-a",
+                status=JobStatus.FAILED.value,
+                topic="cats",
+                state_json=json.dumps(state),
+                judge_json=None,
+                error="XHS session expired; sign in again",
+                retry_count=0,
+            )
+        )
+        session.commit()
+
+
+def test_retry_republishes_an_expired_session_job_once_signed_in_again(
+    session_factory, seeded_credentials, downloaded_images
+) -> None:
+    """The whole point of the retry: a job that only failed because the session
+    lapsed must be publishable from its existing draft after a re-login."""
+    _seed_failed_xhs_job(session_factory, "job-retry-ok")
+    driver = RecordingPageDriver("note-retry")
+    _registry[(Platform.XHS, "xhs-a")] = XhsAdapter("xhs-a", session_factory, driver)
+
+    with session_factory() as session:
+        response = api_main.retry_job("job-retry-ok", session)
+
+    assert response["status"] == JobStatus.PUBLISHED.value
+    assert response["retry_count"] == 1
+    assert response["error"] is None
+    assert len(driver.calls) == 1
+    records = _publish_records(session_factory, "job-retry-ok")
+    assert [record.platform_post_id for record in records] == ["note-retry"]
+
+
+def test_retry_stops_before_the_browser_when_the_session_is_still_expired(
+    session_factory, seeded_credentials, downloaded_images
+) -> None:
+    """Retrying into a second session failure tells the operator nothing; naming
+    the account that needs a login does."""
+    _seed_failed_xhs_job(session_factory, "job-retry-expired")
+    with session_factory() as session:
+        credential = session.get(AccountCredentialRow, "xhs-a")
+        credential.session_status = SessionStatus.EXPIRED.value
+        session.commit()
+    driver = RecordingPageDriver()
+    _registry[(Platform.XHS, "xhs-a")] = XhsAdapter("xhs-a", session_factory, driver)
+
+    with session_factory() as session:
+        with pytest.raises(HTTPException) as raised:
+            api_main.retry_job("job-retry-expired", session)
+
+        row = session.get(ContentJobRow, "job-retry-expired")
+        assert row.status == JobStatus.FAILED.value
+        assert row.retry_count == 0
+
+    assert raised.value.status_code == 409
+    assert "sign in again" in raised.value.detail
+    assert driver.calls == []
 
 
 def test_conflict_safe_publish_record_reloads_the_concurrent_winner(session_factory) -> None:

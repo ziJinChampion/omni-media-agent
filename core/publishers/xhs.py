@@ -40,6 +40,16 @@ from core.security.credentials import CredentialCipher
 from core.storage.objects import get_object_store
 
 
+# The pipeline now persists PUBLISHING before the publish node runs, so an
+# unclaimed job legitimately reaches the adapter in any pre-publish status.
+# Mutual exclusion therefore rests on the claim token rather than the status.
+_CLAIMABLE_STATUSES = (
+    JobStatus.PENDING.value,
+    JobStatus.AWAITING_HUMAN.value,
+    JobStatus.PUBLISHING.value,
+)
+
+
 class XhsAdapter:
     """Publish for one XHS account, using a committed job claim as the gate."""
 
@@ -165,9 +175,8 @@ class XhsAdapter:
                 update(ContentJobRow)
                 .where(
                     ContentJobRow.id == job_id,
-                    ContentJobRow.status.in_(
-                        (JobStatus.PENDING.value, JobStatus.AWAITING_HUMAN.value)
-                    ),
+                    ContentJobRow.publish_claim_token.is_(None),
+                    ContentJobRow.status.in_(_CLAIMABLE_STATUSES),
                 )
                 .values(
                     status=JobStatus.PUBLISHING.value,

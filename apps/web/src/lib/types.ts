@@ -95,10 +95,13 @@ export interface JobState {
   publish_result: PublishResult | null;
 }
 
+/** One recorded transition from the backend's job_status_events log */
 export interface JobStatusEvent {
   status: JobStatus;
   at: string;
-  note?: string;
+  /** pipeline stage that produced the transition, e.g. "资料检索" */
+  note?: string | null;
+  error?: string | null;
 }
 
 export interface JobDetail extends JobSummary {
@@ -150,6 +153,14 @@ export const IN_PROGRESS_STATUSES: JobStatus[] = [
   'revise',
   'publishing',
 ];
+
+/** Statuses a job can still move on from by itself, so the console polls faster */
+export const LIVE_STATUSES: JobStatus[] = ['pending', ...IN_PROGRESS_STATUSES];
+
+/** Only a failed job can be republished; see POST /jobs/{id}/retry */
+export function isRetryable(status: JobStatus): boolean {
+  return status === 'failed';
+}
 
 export const ALL_STATUSES: JobStatus[] = [
   'pending',

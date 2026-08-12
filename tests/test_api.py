@@ -262,3 +262,77 @@ def test_approve_reject_flow(client: TestClient) -> None:
     assert body["error"] == "rejected by human"
 
     assert client.post(f"/jobs/{job_id2}/reject").status_code == 409
+
+
+def _failed_job_with_a_draft(client: TestClient) -> str:
+    """geo-facts stops for review, so rejecting leaves a failed job that still
+    holds the draft a retry can republish."""
+    job_id = client.post("/accounts/geo-facts/trigger").json()["job_id"]
+    assert client.post(f"/jobs/{job_id}/reject").status_code == 200
+    return job_id
+
+
+def test_retry_republishes_a_failed_job_from_its_existing_draft(
+    client: TestClient,
+) -> None:
+    job_id = _failed_job_with_a_draft(client)
+
+    resp = client.post(f"/jobs/{job_id}/retry")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert JobStatus(body["status"]) is JobStatus.PUBLISHED
+    assert body["retry_count"] == 1
+    assert body["error"] is None
+
+
+def test_retry_refuses_a_job_that_already_published(client: TestClient) -> None:
+    """Republishing a live post would duplicate it on the platform."""
+    job_id = client.post("/accounts/geo-facts/trigger").json()["job_id"]
+    assert client.post(f"/jobs/{job_id}/approve").status_code == 200
+
+    resp = client.post(f"/jobs/{job_id}/retry")
+
+    assert resp.status_code == 409
+    assert "already been published" in resp.json()["detail"]
+
+
+def test_retry_refuses_a_job_that_is_not_failed(client: TestClient) -> None:
+    job_id = client.post("/accounts/geo-facts/trigger").json()["job_id"]
+
+    resp = client.post(f"/jobs/{job_id}/retry")
+
+    assert resp.status_code == 409
+    assert JobStatus.AWAITING_HUMAN.value in resp.json()["detail"]
+
+
+def test_retry_records_the_attempt_in_the_job_history(client: TestClient) -> None:
+    job_id = _failed_job_with_a_draft(client)
+    client.post(f"/jobs/{job_id}/retry")
+
+    history = client.get(f"/jobs/{job_id}").json()["history"]
+
+    notes = [event["note"] for event in history]
+    assert "人工拒绝" in notes
+    assert "人工重试发布（第 1 次）" in notes
+    assert history[-1]["status"] == JobStatus.PUBLISHED.value
+
+
+def test_retry_unknown_job_404(client: TestClient) -> None:
+    assert client.post("/jobs/nope/retry").status_code == 404
+
+
+def test_job_history_reports_the_stages_the_pipeline_actually_ran(
+    client: TestClient,
+) -> None:
+    """The console used to render a fixed happy-path list; it must now show the
+    transitions the backend recorded."""
+    job_id = client.post("/accounts/animal-facts/trigger").json()["job_id"]
+
+    history = client.get(f"/jobs/{job_id}").json()["history"]
+
+    assert [event["status"] for event in history][0] == JobStatus.PENDING.value
+    assert {"选题发现", "资料检索", "初稿生成", "AI 审稿"} <= {
+        event["note"] for event in history
+    }
+    assert all(event["at"].endswith("+00:00") for event in history)
