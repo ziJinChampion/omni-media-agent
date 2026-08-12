@@ -50,8 +50,17 @@ class TavilyProvider:
         self._api_key = api_key
         self._timeout = timeout
 
-    def _search(self, query: str, limit: int) -> dict[str, Any]:
-        payload = {"api_key": self._api_key, "query": query, "max_results": limit}
+    def _search(
+        self, query: str, limit: int, *, include_images: bool = False
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "api_key": self._api_key,
+            "query": query,
+            "max_results": limit,
+        }
+        if include_images:
+            payload["include_images"] = True
+            payload["include_image_descriptions"] = True
         with httpx.Client(timeout=self._timeout) as client:
             resp = client.post(TAVILY_SEARCH_URL, json=payload)
             resp.raise_for_status()
@@ -93,9 +102,40 @@ class TavilyProvider:
         return materials
 
     def search_images(self, query: str, limit: int = 4) -> list[Material]:
-        # Tavily 主接口为文本搜索；图片检索为占位实现，返回空列表并记录日志。
-        logger.info("TavilyProvider.search_images is a placeholder, returning [] for %r", query)
-        return []
+        """检索配图：/search 带 include_images，返回图片外链。
+
+        只保留 https 外链：发布前的素材下载会拒绝其他协议，收在这里能省下配图位。
+        检索失败不抛异常——缺图可以由生图补齐，不该让整条流水线失败。
+        """
+        try:
+            data = self._search(query, limit, include_images=True)
+        except httpx.HTTPError as exc:
+            logger.warning("Tavily image search failed for %r: %s", query, exc)
+            return []
+
+        materials: list[Material] = []
+        for item in data.get("images", []):
+            # include_image_descriptions 会把每项变成 dict，否则是纯 URL 字符串
+            if isinstance(item, dict):
+                url = str(item.get("url", "")).strip()
+                caption = str(item.get("description", "")).strip()
+            else:
+                url, caption = str(item).strip(), ""
+            if not url.startswith("https://"):
+                continue
+            materials.append(
+                Material(
+                    kind=MaterialKind.IMAGE,
+                    url=url,
+                    source="tavily",
+                    license="unknown",
+                    caption=caption or query,
+                )
+            )
+            if len(materials) >= limit:
+                break
+        logger.info("Tavily image search returned %d images for %r", len(materials), query)
+        return materials
 
 
 class MockSearchProvider:

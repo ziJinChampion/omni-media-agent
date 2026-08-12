@@ -47,9 +47,9 @@ discover(选题) → dedup(去重) → research(资料检索)
 1. **discover 选题**：搜索源（搜索引擎/热点榜/RSS）拉取候选选题；策略 = 垂类关键词池 + 热点加权 + 历史选题去重。
 2. **dedup 去重**：对选题做语义指纹（embedding 相似度），与近 N 天已发内容比对，阈值内直接换题。
 3. **research 检索**：围绕选题抓取 3-5 个可信来源的文本资料，保留引用来源，供事实校验。
-4. **collect_images 图片**：按关键词检索可用图片（优先免版权图库 / AI 生成兜底），记录来源与授权信息。
-5. **draft 生成**：按账号风格模板生成（标题 ≤ 20 字带钩子、正文分段、3-6 个标签、配图顺序）。
-6. **judge 审核**：LLM-as-Judge 三维度打分（事实准确性 vs 检索资料、平台风格契合度、合规风险词），任一维度低于阈值进入 revise，最多重写 2 次，仍不合格转人工。
+4. **collect_images 图片**：先按选题检索图片外链（Tavily `include_images`，只收 https），不足目标数量（默认 4，`OMNI_IMAGE_TARGET_COUNT`，上限 9）时用 GPT Image（默认 `gpt-image-2`）补齐，并记录来源与授权信息（检索图 `license=unknown`，生成图 `license=ai-generated`）。生图接口只返回 base64，字节流写入对象存储（本地 MinIO）后才带着 URL 进流水线；未配 `OMNI_IMAGE_API_KEY` 或未配存储时只用检索结果，不阻断流水线。
+5. **draft 生成**：按账号风格模板生成（标题 ≤ 20 字带钩子、正文分段、3-6 个标签、配图顺序）。成稿语言由账号的 `language` 决定（默认 `zh`）：discover/research/collect_images 不做语言过滤（外文信息源常常更全），但标题、正文、标签必须统一为该语言，外文选题不得直接用作标题或标签。
+6. **judge 审核**：LLM-as-Judge 三维度打分（事实准确性 vs 检索资料、平台风格契合度、合规风险词），任一维度低于阈值进入 revise，最多重写 2 次，仍不合格转人工；语言与账号 `language` 不一致的稿子按风格不合格打回。
 7. **publish 发布**：调用对应平台 adapter；失败按指数退避重试，连续失败触发账号风控告警。
 
 ## 4. ContentJob 状态机
@@ -80,6 +80,7 @@ class PublisherAdapter(Protocol):
 平台实现注意点：
 - 小红书 / 抖音无公开内容发布 API，通常走 web 端自动化（Playwright）或第三方开放平台，需自行评估稳定性与合规性。
 - adapter 必须实现幂等：同一 ContentJob 重复调用 publish 不产生重复帖子（以 job_id 做发布前检查）。
+- 配图落盘按来源区分信任边界：检索来的外链是不可信输入，只走带 SSRF 校验的下载（仅公网 https）；自有对象存储里的图片用存储客户端直接读取，不为了支持本地 MinIO（http + 回环地址）放宽外链校验。两类图片都要校验体积与真实格式。
 
 ## 7. 调度（Scheduler）
 
@@ -94,8 +95,9 @@ class PublisherAdapter(Protocol):
 | 语言/框架 | Python 3.12 + FastAPI（管理台 API） |
 | Agent 编排 | LangGraph（Checkpoint 持久化天然契合状态机） |
 | 任务队列 | PostgreSQL + 轻量队列（或 Dramatiq + Redis） |
-| 存储 | PostgreSQL（业务数据） + S3 兼容对象存储（图片素材） |
+| 存储 | PostgreSQL（业务数据） + S3 兼容对象存储（本地 MinIO，存生成的图片素材） |
 | 搜索 | Tavily / SerpAPI / 自采搜索源 |
+| 生图 | OpenAI GPT Image（默认 `gpt-image-2`），产物落对象存储 |
 | 浏览器自动化 | Playwright（发布 adapter） |
 | 前端 | Next.js 管理台（账号管理、审核队列、数据看板） |
 
@@ -111,6 +113,7 @@ omni-media-agent/
 │   ├── agents/         # 流水线节点（discover/research/draft/judge/…）
 │   ├── publishers/     # 平台 adapter
 │   ├── scheduler/      # cron 调度
+│   ├── storage/        # 图片对象存储（MinIO / S3 兼容）
 │   └── models/         # 域模型 & DB schema
 ├── configs/
 │   └── accounts.yaml   # 账号字段示例（运行时账号存 DB，登录态加密存 DB）

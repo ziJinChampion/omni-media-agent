@@ -18,6 +18,7 @@ import type {
   JobSummary,
   JudgeScore,
   Material,
+  PostLanguage,
   TriggerResponse,
 } from './types';
 
@@ -49,6 +50,7 @@ const SEED_ACCOUNTS: AccountConfig[] = [
     style_prompt: '小红书种草体：emoji 点缀、口语化、短段落、结尾互动提问',
     human_review: false,
     max_posts_per_day: 8,
+    language: 'zh',
   },
   {
     name: 'geo-facts',
@@ -59,6 +61,7 @@ const SEED_ACCOUNTS: AccountConfig[] = [
     style_prompt: '抖音文案体：悬念开头、节奏感强、金句收尾、配热门话题标签',
     human_review: true,
     max_posts_per_day: 4,
+    language: 'zh',
   },
 ];
 
@@ -401,6 +404,17 @@ export async function mockCreateAccount(account: AccountCreateRequest): Promise<
   const created = structuredClone(account);
   ACCOUNTS.push(created);
   return structuredClone(created);
+}
+
+export async function mockUpdateAccountLanguage(
+  name: string,
+  language: PostLanguage,
+): Promise<AccountConfig> {
+  await latency();
+  const account = ACCOUNTS.find((a) => a.name === name);
+  if (!account) throw new MockApiError(404, `account not found: ${name}`);
+  account.language = language;
+  return structuredClone(account);
 }
 
 export async function mockDeleteAccount(name: string): Promise<void> {

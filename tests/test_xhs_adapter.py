@@ -165,12 +165,12 @@ def _publish_records(session_factory, job_id: str) -> list[PublishRecordRow]:
 def downloaded_images(monkeypatch):
     directories: list[Path] = []
 
-    def fake_download(urls: list[str], target: Path) -> list[Path]:
+    def fake_collect(urls: list[str], target: Path, store: object = None) -> list[Path]:
         assert urls == ["https://images.example/cat.jpg"]
         directories.append(target)
         return [target / "image-1.jpg"]
 
-    monkeypatch.setattr(xhs, "download_images", fake_download)
+    monkeypatch.setattr(xhs, "collect_images", fake_collect)
     return directories
 
 

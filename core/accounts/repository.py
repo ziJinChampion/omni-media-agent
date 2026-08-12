@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from core.models.entities import AccountCredentialRow, AccountRow, InteractiveLoginRow
-from core.models.schemas import AccountConfig
+from core.models.schemas import AccountConfig, PostLanguage
 
 
 class AccountAlreadyExistsError(ValueError):
@@ -52,6 +52,19 @@ class AccountRepository:
         except IntegrityError as exc:
             raise AccountAlreadyExistsError(config.name) from exc
         return self._to_config(row)
+
+    def set_language(self, name: str, language: PostLanguage) -> AccountConfig | None:
+        """Change an existing account's post language, or ``None`` if unknown.
+
+        Recreating the account instead would drop its saved platform session.
+        """
+        row = self._row(name)
+        if row is None:
+            return None
+        config = self._to_config(row).model_copy(update={"language": language})
+        row.config_json = config.model_dump_json()
+        self._session.flush()
+        return config
 
     def delete(self, name: str) -> bool:
         """Delete an account plus the session secrets tied to it.

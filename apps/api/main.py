@@ -31,6 +31,7 @@ from core.models.schemas import (
     Material,
     Metrics,
     Platform,
+    PostLanguage,
     PublishResult,
     Vertical,
 )
@@ -188,6 +189,7 @@ class AccountCreateRequest(BaseModel):
     style_prompt: str = ""
     human_review: bool = False
     max_posts_per_day: int = Field(default=1, ge=1, le=50)
+    language: PostLanguage = PostLanguage.ZH
 
     @field_validator("name")
     @classmethod
@@ -223,6 +225,12 @@ class AccountCreateRequest(BaseModel):
         return AccountConfig.model_validate(self.model_dump())
 
 
+class AccountUpdateRequest(BaseModel):
+    """Fields an operator may change on an account that already has history."""
+
+    language: PostLanguage
+
+
 def _require_awaiting_human(row: ContentJobRow) -> None:
     if JobStatus(row.status) is not JobStatus.AWAITING_HUMAN:
         raise HTTPException(
@@ -256,6 +264,18 @@ def create_account(
         raise HTTPException(
             status_code=409, detail=f"account {payload.name} already exists"
         ) from None
+    session.commit()
+    return account
+
+
+@app.patch("/accounts/{name}")
+def update_account(
+    name: str, payload: AccountUpdateRequest, session: Session = Depends(get_db)
+) -> AccountConfig:
+    """Switch an existing account's post language without recreating it."""
+    account = AccountRepository(session).set_language(name, payload.language)
+    if account is None:
+        raise HTTPException(status_code=404, detail=f"account {name} not found")
     session.commit()
     return account
 

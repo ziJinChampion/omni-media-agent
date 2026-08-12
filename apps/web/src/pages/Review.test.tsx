@@ -14,6 +14,7 @@ vi.mock('@/lib/hooks', () => {
     style_prompt: 'friendly',
     human_review: true,
     max_posts_per_day: 1,
+    language: 'zh',
   };
   const summaries = [
     {

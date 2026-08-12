@@ -18,6 +18,7 @@ import type {
   JobDetail,
   JobsFilter,
   JobSummary,
+  PostLanguage,
   TriggerResponse,
 } from './types';
 import {
@@ -30,6 +31,7 @@ import {
   mockGetJobs,
   mockRejectJob,
   mockTriggerAccount,
+  mockUpdateAccountLanguage,
 } from './mock-data';
 
 export const API_BASE: string = import.meta.env.VITE_API_BASE ?? '/api';
@@ -134,6 +136,20 @@ export function createAccount(account: AccountCreateRequest): Promise<AccountCon
   return withFallback(
     () => request('/accounts', { method: 'POST', body: JSON.stringify(account) }),
     () => mockCreateAccount(account),
+  );
+}
+
+export function updateAccountLanguage(
+  name: string,
+  language: PostLanguage,
+): Promise<AccountConfig> {
+  return withFallback(
+    () =>
+      request(`/accounts/${encodeURIComponent(name)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ language }),
+      }),
+    () => mockUpdateAccountLanguage(name, language),
   );
 }
 

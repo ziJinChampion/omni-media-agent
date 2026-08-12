@@ -18,12 +18,15 @@ import {
   useDeleteAccount,
   useJobs,
   useTriggerAccount,
+  useUpdateAccountLanguage,
 } from '@/lib/hooks';
 import {
+  LANGUAGE_LABELS,
   PLATFORM_LABELS,
   type AccountConfig,
   type AccountCreateRequest,
   type Platform,
+  type PostLanguage,
 } from '@/lib/types';
 import ErrorBanner from '@/components/ErrorBanner';
 import EmptyState from '@/components/EmptyState';
@@ -148,6 +151,7 @@ export default function Accounts() {
   const trigger = useTriggerAccount();
   const createAccount = useCreateAccount();
   const removeAccount = useDeleteAccount();
+  const updateLanguage = useUpdateAccountLanguage();
   const navigate = useNavigate();
 
   const [searchParams, setSearchParams] = useSearchParams();
@@ -200,6 +204,19 @@ export default function Accounts() {
           description: isConflict(e) ? '账号名称已存在' : '请检查填写内容后重试',
         }),
     });
+  };
+
+  const changeLanguage = (account: AccountConfig, language: PostLanguage) => {
+    updateLanguage.mutate(
+      { name: account.name, language },
+      {
+        onSuccess: (updated) =>
+          toast.success(`${updated.name} 成稿语言已改为 ${LANGUAGE_LABELS[updated.language]}`, {
+            description: '下一次生成开始生效，检索仍不限语言',
+          }),
+        onError: () => toast.error('修改推文语言失败', { description: '请稍后重试' }),
+      },
+    );
   };
 
   const confirmDelete = () => {
@@ -285,6 +302,7 @@ export default function Accounts() {
         onClose={() => setSelectedName(null)}
         onTrigger={setConfirmAccount}
         onDelete={setDeleteTarget}
+        onLanguageChange={changeLanguage}
       />
 
       <ConfirmModal

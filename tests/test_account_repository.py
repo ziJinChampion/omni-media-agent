@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import create_engine
@@ -9,8 +11,19 @@ from sqlalchemy.orm import Session
 
 from core.accounts.credentials import CredentialRepository
 from core.accounts.repository import AccountAlreadyExistsError, AccountRepository
-from core.models.entities import AccountCredentialRow, Base, InteractiveLoginRow
-from core.models.schemas import AccountConfig, LoginStatus, Platform, Vertical
+from core.models.entities import (
+    AccountCredentialRow,
+    AccountRow,
+    Base,
+    InteractiveLoginRow,
+)
+from core.models.schemas import (
+    AccountConfig,
+    LoginStatus,
+    Platform,
+    PostLanguage,
+    Vertical,
+)
 from core.security.credentials import CredentialCipher
 
 
@@ -32,6 +45,7 @@ def _account(name: str, platform: Platform = Platform.XHS) -> AccountConfig:
         style_prompt="短句",
         human_review=True,
         max_posts_per_day=3,
+        language=PostLanguage.JA,
     )
 
 
@@ -44,6 +58,42 @@ def test_created_account_round_trips_every_field(session) -> None:
 
     assert repository.get("xhs-animal") == config
     assert repository.list_all() == [config]
+
+
+def test_account_saved_before_the_language_option_reads_back_as_chinese(session) -> None:
+    """Rows written before the option have no language key; loading must not fail."""
+    repository = AccountRepository(session)
+    stored = json.loads(_account("legacy").model_dump_json())
+    del stored["language"]
+    session.add(
+        AccountRow(
+            name="legacy",
+            platform=stored["platform"],
+            vertical=stored["vertical"],
+            config_json=json.dumps(stored),
+        )
+    )
+    session.flush()
+
+    loaded = repository.get("legacy")
+
+    assert loaded is not None
+    assert loaded.language is PostLanguage.ZH
+
+
+def test_set_language_keeps_every_other_field(session) -> None:
+    """Changing the language must not disturb schedule, keywords or style."""
+    repository = AccountRepository(session)
+    config = repository.create(_account("xhs-animal"))
+
+    updated = repository.set_language("xhs-animal", PostLanguage.KO)
+
+    assert updated == config.model_copy(update={"language": PostLanguage.KO})
+    assert repository.get("xhs-animal") == updated
+
+
+def test_set_language_on_an_unknown_account_returns_none(session) -> None:
+    assert AccountRepository(session).set_language("nope", PostLanguage.EN) is None
 
 
 def test_create_rejects_a_duplicate_name(session) -> None:

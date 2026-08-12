@@ -22,6 +22,7 @@ import {
   startXhsLogin,
   subscribeMockMode,
   triggerAccount,
+  updateAccountLanguage,
 } from './api';
 import type {
   AccountConfig,
@@ -29,6 +30,7 @@ import type {
   InteractiveLoginPublic,
   JobsFilter,
   JobStatus,
+  PostLanguage,
 } from './types';
 
 export const REFETCH_INTERVAL = 10_000;
@@ -73,6 +75,20 @@ export function useCreateAccount() {
       // 立即写入缓存，调用方可以马上打开新账号的详情抽屉去登录
       qc.setQueryData<AccountConfig[]>(queryKeys.accounts, (current) =>
         current ? [...current, account] : [account],
+      );
+      void qc.invalidateQueries({ queryKey: queryKeys.accounts });
+    },
+  });
+}
+
+export function useUpdateAccountLanguage() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ name, language }: { name: string; language: PostLanguage }) =>
+      updateAccountLanguage(name, language),
+    onSuccess: (account) => {
+      qc.setQueryData<AccountConfig[]>(queryKeys.accounts, (current) =>
+        current?.map((a) => (a.name === account.name ? account : a)),
       );
       void qc.invalidateQueries({ queryKey: queryKeys.accounts });
     },

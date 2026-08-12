@@ -20,6 +20,15 @@ class Vertical(str, Enum):
     CUSTOM = "custom"
 
 
+class PostLanguage(str, Enum):
+    """成稿语言。检索不受此限制，只约束最终发布的标题/正文/标签。"""
+
+    ZH = "zh"
+    EN = "en"
+    JA = "ja"
+    KO = "ko"
+
+
 class JobStatus(str, Enum):
     PENDING = "pending"
     RESEARCHING = "researching"
@@ -86,6 +95,8 @@ class AccountConfig(BaseModel):
     style_prompt: str = ""
     human_review: bool = False
     max_posts_per_day: int = 1
+    # 默认中文：已有账号的 config_json 里没有该字段，读回时按默认值补齐
+    language: PostLanguage = PostLanguage.ZH
 
 
 class CredentialPublic(BaseModel):

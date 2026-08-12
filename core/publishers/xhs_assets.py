@@ -17,6 +17,7 @@ from core.publishers.xhs_errors import (
     XhsDraftValidationError,
     XhsPublishError,
 )
+from core.storage.objects import ObjectStore, ObjectStoreError
 
 
 MAX_IMAGE_COUNT = 9
@@ -103,6 +104,69 @@ class _PinnedHTTPTransport(httpx.HTTPTransport):
             ssl_context=ssl.create_default_context(),
             network_backend=_PinnedNetworkBackend(pins),
         )
+
+
+def collect_images(
+    urls: list[str],
+    target: Path,
+    store: ObjectStore | None = None,
+    client: httpx.Client | None = None,
+) -> list[Path]:
+    """把稿件配图落到本地目录，保持原有顺序。
+
+    自有对象存储里的图片（生图产物）直接用存储客户端读取：它是可信来源，走
+    ``download_images`` 会被 SSRF 校验拦掉（本地 MinIO 是 http + 回环地址）。
+    其余外链仍然走带校验的下载路径，不能因为要支持本地存储就放宽它。
+    """
+    if not 1 <= len(urls) <= MAX_IMAGE_COUNT:
+        raise XhsDraftValidationError("XHS drafts require 1–9 images")
+
+    staged: dict[int, Path] = {}
+    remote: list[tuple[int, str]] = []
+    store_bytes = 0
+    for index, url in enumerate(urls):
+        key = store.key_for_url(url) if store is not None else None
+        if key is None or store is None:
+            remote.append((index, url))
+            continue
+        path, written = _write_store_image(store, key, target, index, store_bytes)
+        staged[index] = path
+        store_bytes += written
+
+    if remote:
+        paths = download_images(
+            [url for _, url in remote], target=target, client=client
+        )
+        for (index, _), path in zip(remote, paths, strict=True):
+            staged[index] = path
+    return [staged[index] for index in range(len(urls))]
+
+
+def _write_store_image(
+    store: ObjectStore,
+    key: str,
+    target: Path,
+    index: int,
+    total_bytes: int,
+) -> tuple[Path, int]:
+    """从自有存储取一张图落盘；仍然校验体积与真实格式。"""
+    try:
+        data = store.get(key)
+    except ObjectStoreError:
+        raise XhsAssetDownloadError() from None
+    if len(data) > MAX_IMAGE_BYTES or total_bytes + len(data) > MAX_TOTAL_BYTES:
+        raise XhsAssetDownloadError()
+
+    suffix = _suffix_for_magic_bytes(data[:12])
+    if suffix is None:
+        raise XhsAssetDownloadError("unsupported image format")
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        output = target / f"store-{index + 1}{suffix}"
+        output.write_bytes(data)
+    except OSError:
+        raise XhsAssetDownloadError() from None
+    return output, len(data)
 
 
 def download_images(

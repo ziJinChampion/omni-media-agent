@@ -16,7 +16,7 @@
 
 ### 1. 内容生产 Agent（Content Agent）
 - **选题发现**：每日定时搜索领域热点与长尾选题，去重历史内容，避免重复发布
-- **素材检索**：文本资料 + 图片素材双通道采集，来源可追溯
+- **素材检索**：文本资料 + 图片素材双通道采集，来源可追溯；图片先检索外链，数量不足时用 GPT Image（默认 `gpt-image-2`）补齐，生成图片存入本地 MinIO
 - **内容生成**：按平台风格模板（小红书种草体 / 抖音文案体）生成推文，含标题、正文、标签、配图说明
 - **质量闸门**：LLM-as-Judge 对成稿打分（准确性、吸引力、平台合规），不合格自动重写
 
@@ -64,7 +64,7 @@
 
 ```bash
 cp .env.example .env
-docker compose up -d postgres
+docker compose up -d postgres minio
 .venv/bin/alembic upgrade head
 .venv/bin/playwright install chromium
 .venv/bin/uvicorn apps.api.main:app --reload
@@ -93,11 +93,36 @@ POSTGRES_TEST_URL=postgresql+psycopg://omni:omni_local@localhost:5432/omni_media
 测试会拒绝数据库名不以 `_test` 结尾的 URL，在其中创建一次性的随机 schema，且不会
 重置或删除 `public` schema 或数据库。
 
+## 配图：检索 + 生图 + 对象存储
+
+配图节点先按选题检索图片外链（Tavily `include_images`，只收公网 https），数量不足目标值时用
+OpenAI GPT Image 补齐。生图接口只返回 base64，因此字节流必须先写入对象存储（compose 里的
+MinIO）才能带着 URL 进流水线并被审核页展示。
+
+```bash
+docker compose up -d minio    # 控制台 http://localhost:9001
+```
+
+相关环境变量（完整列表见 `.env.example`）：
+
+| 变量 | 说明 |
+| --- | --- |
+| `OMNI_IMAGE_API_KEY` | GPT Image 的 Key。留空则只用检索到的图片，不生图 |
+| `OMNI_IMAGE_MODEL` | 默认 `gpt-image-2` |
+| `OMNI_IMAGE_SIZE` | 默认 `1024x1536`（竖版，贴合小红书） |
+| `OMNI_IMAGE_TARGET_COUNT` | 每篇稿件目标配图数，默认 4，上限 9 |
+| `OMNI_MINIO_ENDPOINT` 等 | 对象存储连接信息；留空则禁用存储并跳过生图 |
+
+注意两点：生图用的是独立的 `OMNI_IMAGE_API_KEY`，不复用 `OMNI_LLM_API_KEY`（文本模型的供应商
+通常不提供 GPT Image）；桶按匿名可读创建，让素材地址在历史工单里长期有效，因此不要把任何非公开
+内容写进这个桶。
+
 ## 代码结构
 
 ```
 ├── core/               # Agent 核心：模型、流水线图、节点、工具适配
 │   ├── models/         # Pydantic DTO + SQLAlchemy 表（9 态工单状态机）
+│   ├── storage/        # 图片对象存储（MinIO / S3 兼容）
 │   └── agents/         # LangGraph 流水线（选题→去重→检索→配图→撰稿→评审→发布）
 ├── apps/
 │   ├── api/            # FastAPI 管理台后端（账号/工单/审核 API）
@@ -115,7 +140,7 @@ POSTGRES_TEST_URL=postgresql+psycopg://omni:omni_local@localhost:5432/omni_media
 - **技术栈**：Node 20 · React 19 + TypeScript · Vite 7 · Tailwind CSS 3.4 · shadcn/ui · framer-motion · @tanstack/react-query（10s 轮询）· react-router v7
 - **四个页面**：
   - `/dashboard` — KPI 概览、9 态状态机流水线可视化、7 日发布趋势、账号健康卡（配额环 + cron 倒计时）、告警事件流
-  - `/accounts` — 账号矩阵：24h cron 调度泳道时间线、配置卡网格（关键词/风格/配额）、详情抽屉、手动触发
+  - `/accounts` — 账号矩阵：24h cron 调度泳道时间线、配置卡网格（关键词/风格/配额）、详情抽屉（可改推文语言）、手动触发
   - `/jobs` — 内容工单：状态 chips 多选过滤 + 表格/看板双视图（卡片跨列 FLIP 动画）+ 560px 详情抽屉
   - `/review` — 人工审核工作台：FIFO 队列（等待时长 / ←→ 键盘切换）+ 小红书/抖音皮肤化草稿预览 + AI 评分/素材版权面板 + A/R 快捷键审批（409 冲突感知）
 - **本地运行**：`cd apps/web && npm install && npm run dev`（详见 [apps/web/README.md](apps/web/README.md)；`src/components/ui/` 为 shadcn 原版组件，按该 README 一键再生）

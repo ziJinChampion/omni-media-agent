@@ -28,6 +28,7 @@ const account: AccountConfig = {
   style_prompt: '',
   human_review: true,
   max_posts_per_day: 1,
+  language: 'zh',
 };
 
 function renderApp(entry: string) {

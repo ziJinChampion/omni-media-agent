@@ -29,7 +29,7 @@ from core.models.schemas import (
     PublishResult,
     SessionStatus,
 )
-from core.publishers.xhs_assets import download_images
+from core.publishers.xhs_assets import collect_images
 from core.publishers.xhs_errors import (
     XhsPublishError,
     XhsPublishUnknownError,
@@ -37,6 +37,7 @@ from core.publishers.xhs_errors import (
 )
 from core.publishers.xhs_page import PlaywrightXhsPageDriver, XhsPageDriver
 from core.security.credentials import CredentialCipher
+from core.storage.objects import get_object_store
 
 
 class XhsAdapter:
@@ -92,7 +93,11 @@ class XhsAdapter:
         try:
             storage_state = self._storage_state()
             with TemporaryDirectory(prefix="omni-xhs-") as directory:
-                image_paths = download_images(draft.image_urls, target=Path(directory))
+                image_paths = collect_images(
+                    draft.image_urls,
+                    target=Path(directory),
+                    store=get_object_store(),
+                )
                 platform_post_id = self._page_driver.publish(
                     storage_state, draft, image_paths
                 )

@@ -6,6 +6,9 @@ export type Platform = 'xhs' | 'douyin' | 'mock';
 
 export type Vertical = 'animal' | 'geography' | 'custom';
 
+/** Language of the published post; research itself is never language-restricted */
+export type PostLanguage = 'zh' | 'en' | 'ja' | 'ko';
+
 /** 10-state job state machine — mirrors core.models.schemas.JobStatus */
 export type JobStatus =
   | 'pending'
@@ -32,6 +35,8 @@ export interface AccountConfig {
   /** true → jobs stop at awaiting_human for manual review */
   human_review: boolean;
   max_posts_per_day: number;
+  /** title/body/tags are written in this language whatever the sources use */
+  language: PostLanguage;
 }
 
 /** Payload accepted by `POST /accounts` */
@@ -189,6 +194,15 @@ export const PLATFORM_LABELS: Record<Platform, string> = {
   xhs: '小红书',
   douyin: '抖音',
   mock: 'Mock',
+};
+
+export const POST_LANGUAGES: PostLanguage[] = ['zh', 'en', 'ja', 'ko'];
+
+export const LANGUAGE_LABELS: Record<PostLanguage, string> = {
+  zh: '简体中文',
+  en: 'English',
+  ja: '日本語',
+  ko: '한국어',
 };
 
 export const VERTICAL_LABELS: Record<Vertical, string> = {

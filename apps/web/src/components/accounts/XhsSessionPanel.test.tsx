@@ -28,6 +28,7 @@ const account = (platform: AccountConfig['platform']): AccountConfig => ({
   style_prompt: 'friendly',
   human_review: false,
   max_posts_per_day: 1,
+  language: 'zh',
 });
 
 const jobs: JobSummary[] = [];

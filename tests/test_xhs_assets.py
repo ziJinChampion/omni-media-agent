@@ -11,12 +11,37 @@ import pytest
 from core.publishers.xhs_assets import (
     MAX_IMAGE_BYTES,
     MAX_TOTAL_BYTES,
+    collect_images,
     download_images,
 )
 from core.publishers.xhs_errors import XhsAssetDownloadError, XhsDraftValidationError
+from core.storage.objects import ObjectStoreError
 
 
 JPEG = b"\xff\xd8\xff\xe0jpeg-data"
+STORE_BASE = "http://127.0.0.1:9000/omni-media"
+
+
+class FakeStore:
+    """自有对象存储：地址是回环 http，正是 download_images 会拒绝的形式。"""
+
+    def __init__(self, objects: dict[str, bytes]) -> None:
+        self._objects = objects
+        self.reads: list[str] = []
+
+    def put(self, key: str, data: bytes, content_type: str) -> str:
+        raise NotImplementedError
+
+    def get(self, key: str) -> bytes:
+        self.reads.append(key)
+        try:
+            return self._objects[key]
+        except KeyError:
+            raise ObjectStoreError(key) from None
+
+    def key_for_url(self, url: str) -> str | None:
+        prefix = f"{STORE_BASE}/"
+        return url[len(prefix) :] if url.startswith(prefix) else None
 
 
 @pytest.fixture(autouse=True)
@@ -160,6 +185,63 @@ def test_download_images_accepts_opted_in_loopback_jpeg(tmp_path) -> None:
     assert len(paths) == 1
     assert paths[0].name == "image-1.jpg"
     assert paths[0].read_bytes().startswith(b"\xff\xd8")
+
+
+def test_collect_images_reads_our_own_bucket_without_an_http_download(tmp_path) -> None:
+    """本地 MinIO 是回环 http，只能走存储客户端，不能靠放宽 SSRF 校验。"""
+    store = FakeStore({"generated/abc.jpg": JPEG})
+    client = FakeClient([])
+
+    paths = collect_images(
+        [f"{STORE_BASE}/generated/abc.jpg"], tmp_path, store=store, client=client
+    )
+
+    assert [path.read_bytes() for path in paths] == [JPEG]
+    assert store.reads == ["generated/abc.jpg"]
+    assert client.urls == []  # 自有对象没有发出任何 HTTP 请求
+
+
+def test_collect_images_keeps_the_draft_image_order_when_mixing_sources(tmp_path) -> None:
+    """配图顺序就是发布顺序，混用检索图与生成图不能打乱它。"""
+    store = FakeStore({"generated/second.jpg": b"\xff\xd8\xff\xe0generated"})
+    client = FakeClient([FakeResponse(), FakeResponse()])
+
+    paths = collect_images(
+        [
+            "https://images.example/first.jpg",
+            f"{STORE_BASE}/generated/second.jpg",
+            "https://images.example/third.jpg",
+        ],
+        tmp_path,
+        store=store,
+        client=client,
+    )
+
+    assert [path.read_bytes() for path in paths] == [JPEG, b"\xff\xd8\xff\xe0generated", JPEG]
+    assert client.urls == [
+        "https://images.example/first.jpg",
+        "https://images.example/third.jpg",
+    ]
+
+
+def test_collect_images_rejects_a_stored_object_that_is_not_an_image(tmp_path) -> None:
+    """自有存储也要验真实格式：损坏的对象不能被当成配图交给浏览器。"""
+    store = FakeStore({"generated/broken.jpg": b"not-an-image"})
+
+    with pytest.raises(XhsAssetDownloadError):
+        collect_images([f"{STORE_BASE}/generated/broken.jpg"], tmp_path, store=store)
+
+
+def test_collect_images_maps_a_missing_stored_object_to_an_asset_error(tmp_path) -> None:
+    store = FakeStore({})
+
+    with pytest.raises(XhsAssetDownloadError):
+        collect_images([f"{STORE_BASE}/generated/gone.jpg"], tmp_path, store=store)
+
+
+def test_collect_images_keeps_the_one_to_nine_image_boundary(tmp_path) -> None:
+    with pytest.raises(XhsDraftValidationError, match="1–9"):
+        collect_images([], tmp_path, store=FakeStore({}))
 
 
 def test_download_images_rejects_unsupported_mime_type(tmp_path) -> None:

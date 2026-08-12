@@ -97,6 +97,7 @@ def test_create_account_persists_the_full_config(client: TestClient) -> None:
         "style_prompt": "短句 + emoji",
         "human_review": True,
         "max_posts_per_day": 3,
+        "language": "ja",
     }
 
     created = client.post("/accounts", json=payload)
@@ -107,6 +108,17 @@ def test_create_account_persists_the_full_config(client: TestClient) -> None:
         "keywords": ["深海生物"],
     }
     assert created.json() in client.get("/accounts").json()
+
+
+def test_create_account_defaults_to_chinese_output(client: TestClient) -> None:
+    """Accounts created before the language option must keep publishing Chinese."""
+    payload = {**ANIMAL_ACCOUNT, "name": "no-language"}
+    payload.pop("language", None)
+
+    created = client.post("/accounts", json=payload)
+
+    assert created.status_code == 201
+    assert created.json()["language"] == "zh"
 
 
 def test_create_account_rejects_a_duplicate_name(client: TestClient) -> None:
@@ -137,6 +149,22 @@ def test_create_account_rejects_unusable_configuration(
 
     assert resp.status_code == 422
     assert len(client.get("/accounts").json()) == 2
+
+
+def test_update_account_switches_the_post_language(client: TestClient) -> None:
+    """Existing accounts must be able to change language without being recreated."""
+    resp = client.patch("/accounts/animal-facts", json={"language": "en"})
+
+    assert resp.status_code == 200
+    assert resp.json()["language"] == "en"
+    listed = {a["name"]: a for a in client.get("/accounts").json()}
+    assert listed["animal-facts"]["language"] == "en"
+    assert listed["geo-facts"]["language"] == "zh"
+
+
+def test_update_account_rejects_an_unsupported_language(client: TestClient) -> None:
+    assert client.patch("/accounts/animal-facts", json={"language": "kl"}).status_code == 422
+    assert client.patch("/accounts/nope", json={"language": "en"}).status_code == 404
 
 
 def test_delete_account_stops_scheduling_and_triggering(client: TestClient) -> None:

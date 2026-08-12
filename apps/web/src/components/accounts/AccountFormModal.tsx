@@ -9,10 +9,13 @@ import { LoaderCircle, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { ModalShell } from '@/components/Modals';
 import {
+  LANGUAGE_LABELS,
   PLATFORM_LABELS,
+  POST_LANGUAGES,
   VERTICAL_LABELS,
   type AccountCreateRequest,
   type Platform,
+  type PostLanguage,
   type Vertical,
 } from '@/lib/types';
 
@@ -69,6 +72,7 @@ export default function AccountFormModal({ open, loading, onSubmit, onCancel }: 
   const [stylePrompt, setStylePrompt] = useState('');
   const [humanReview, setHumanReview] = useState(true);
   const [maxPostsPerDay, setMaxPostsPerDay] = useState(1);
+  const [language, setLanguage] = useState<PostLanguage>('zh');
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   const reset = () => {
@@ -80,6 +84,7 @@ export default function AccountFormModal({ open, loading, onSubmit, onCancel }: 
     setStylePrompt('');
     setHumanReview(true);
     setMaxPostsPerDay(1);
+    setLanguage('zh');
     setErrors({});
   };
 
@@ -108,6 +113,7 @@ export default function AccountFormModal({ open, loading, onSubmit, onCancel }: 
       style_prompt: stylePrompt.trim(),
       human_review: humanReview,
       max_posts_per_day: maxPostsPerDay,
+      language,
     });
   };
 
@@ -196,6 +202,21 @@ export default function AccountFormModal({ open, loading, onSubmit, onCancel }: 
                 />
               </Field>
             </div>
+
+            <Field label="推文语言" hint="检索不限语言，成稿统一用该语言">
+              <select
+                aria-label="推文语言"
+                value={language}
+                onChange={(event) => setLanguage(event.target.value as PostLanguage)}
+                className={FIELD_CLASS}
+              >
+                {POST_LANGUAGES.map((value) => (
+                  <option key={value} value={value}>
+                    {LANGUAGE_LABELS[value]}
+                  </option>
+                ))}
+              </select>
+            </Field>
 
             <Field label="风格提示词" hint="可选">
               <textarea

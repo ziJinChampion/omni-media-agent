@@ -10,10 +10,13 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowRight, Play, Trash2, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import {
+  LANGUAGE_LABELS,
   PLATFORM_LABELS,
+  POST_LANGUAGES,
   VERTICAL_LABELS,
   type AccountConfig,
   type JobSummary,
+  type PostLanguage,
 } from '@/lib/types';
 import AccountAvatar from '@/components/AccountAvatar';
 import PlatformIcon from '@/components/PlatformIcon';
@@ -28,6 +31,8 @@ interface Props {
   onClose: () => void;
   onTrigger: (account: AccountConfig) => void;
   onDelete?: (account: AccountConfig) => void;
+  /** omitted → the language is shown read-only */
+  onLanguageChange?: (account: AccountConfig, language: PostLanguage) => void;
 }
 
 function Block({ title, index, children }: { title?: string; index: number; children: React.ReactNode }) {
@@ -49,11 +54,13 @@ function DrawerBody({
   jobs,
   onTrigger,
   onDelete,
+  onLanguageChange,
 }: {
   account: AccountConfig;
   jobs: JobSummary[];
   onTrigger: (a: AccountConfig) => void;
   onDelete?: (a: AccountConfig) => void;
+  onLanguageChange?: (a: AccountConfig, language: PostLanguage) => void;
 }) {
   const navigate = useNavigate();
   const persona = personaPlatform(account);
@@ -164,6 +171,28 @@ function DrawerBody({
               </span>
             </dd>
           </div>
+          <div>
+            <dt className="text-[10.5px] text-text-muted">推文语言</dt>
+            <dd className="mt-1">
+              {onLanguageChange ? (
+                <select
+                  aria-label="推文语言"
+                  value={account.language}
+                  onChange={(event) => onLanguageChange(account, event.target.value as PostLanguage)}
+                  className="w-full rounded-[8px] border border-border-subtle bg-void/60 px-2 py-1 text-[12.5px] text-text-primary outline-none focus:border-accent-violet"
+                >
+                  {POST_LANGUAGES.map((value) => (
+                    <option key={value} value={value}>
+                      {LANGUAGE_LABELS[value]}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="text-[12.5px] text-text-primary">{LANGUAGE_LABELS[account.language]}</span>
+              )}
+            </dd>
+            <dd className="mt-1 text-[10.5px] text-text-muted">检索不限语言，成稿统一用该语言</dd>
+          </div>
           <div className="col-span-2">
             <dt className="text-[10.5px] text-text-muted">关键词</dt>
             <dd className="mt-1.5 flex flex-wrap gap-1.5">
@@ -232,7 +261,14 @@ function DrawerBody({
   );
 }
 
-export default function AccountDrawer({ account, jobs, onClose, onTrigger, onDelete }: Props) {
+export default function AccountDrawer({
+  account,
+  jobs,
+  onClose,
+  onTrigger,
+  onDelete,
+  onLanguageChange,
+}: Props) {
   // esc to close
   useEffect(() => {
     if (!account) return;
@@ -273,7 +309,13 @@ export default function AccountDrawer({ account, jobs, onClose, onTrigger, onDel
               </button>
             </div>
             <div className="flex-1 overflow-y-auto">
-              <DrawerBody account={account} jobs={jobs} onTrigger={onTrigger} onDelete={onDelete} />
+              <DrawerBody
+                account={account}
+                jobs={jobs}
+                onTrigger={onTrigger}
+                onDelete={onDelete}
+                onLanguageChange={onLanguageChange}
+              />
             </div>
           </motion.aside>
         </>

@@ -9,6 +9,7 @@ accounts:
     style_prompt: "小红书种草体：emoji 适度、分段短句、结尾互动提问"
     human_review: false
     max_posts_per_day: 1
+    language: zh            # 成稿语言；检索不限语言，缺省为 zh
   - name: geo-facts
     platform: mock
     vertical: geography
